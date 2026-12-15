@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""Global check: block accidentally staged sensitive/local-artifact files.
+
+Catches `.env` files, private key/cert files, credential JSONs, and local SQLite
+databases swept up by `git add -A`. Explicitly allows template/example env files.
+
+Opt-out per repo: git config --local hooks.sensitiveFiles false
+Opt-out one-shot: ALLOW_SENSITIVE_FILES=1 git commit ...
+                  or SKIP=sensitive-files git commit ...
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+SKIP_IDS = {"sensitive-files", "35-sensitive-files"}
+
+ALLOWED_ENV_PATTERNS = (
+    ".env.example",
+    ".env.sample",
+    ".env.template",
+    ".env.dist",
+    ".env.schema",
+    ".env.*.example",
+    ".env.*.sample",
+    ".env.*.template",
+)
+
+BLOCKED_BASENAME_PATTERNS = (
+    ".env",
+    ".env.*",
+    "*.pem",
+    "*.key",
+    "*.p12",
+    "*.pfx",
+    "*.jks",
+    "id_rsa",
+    "id_rsa.*",
+    "id_ed25519",
+    "id_ed25519.*",
+    "id_ecdsa",
+    "id_ecdsa.*",
+    "credentials.json",
+    "*service-account*.json",
+    "*service_account*.json",
+    "*.sqlite",
+    "*.sqlite3",
+    "*.db",
+    "*.har",
+    "*.pcap",
+)
+
+ALLOWED_EXACT_SUFFIXES = (".pub",)
+
+
+def is_opted_out() -> bool:
+    if os.environ.get("ALLOW_SENSITIVE_FILES") == "1":
+        return True
+    skip = {s.strip() for s in os.environ.get("SKIP", "").split(",") if s.strip()}
+    if skip & SKIP_IDS:
+        return True
+    res = subprocess.run(
+        ["git", "config", "--bool", "--get", "hooks.sensitiveFiles"],
+        capture_output=True,
+        text=True,
+    )
+    return res.returncode == 0 and res.stdout.strip() == "false"
+
+
+def is_blocked(rel_path: str) -> bool:
+    name = Path(rel_path).name
+    lower = name.lower()
+    if any(lower.endswith(suf) for suf in ALLOWED_EXACT_SUFFIXES):
+        return False
+    if any(fnmatch.fnmatch(lower, pat) for pat in ALLOWED_ENV_PATTERNS):
+        return False
+    return any(fnmatch.fnmatch(lower, pat) for pat in BLOCKED_BASENAME_PATTERNS)
+
+
+def main() -> int:
+    if is_opted_out():
+        return 0
+
+    res = subprocess.run(
+        ["git", "diff", "--cached", "--name-only", "-z", "--no-renames", "--diff-filter=ACMR"],
+        capture_output=True,
+        check=True,
+    )
+    paths = [p.decode("utf-8", errors="replace") for p in res.stdout.split(b"\x00") if p]
+    flagged = [p for p in paths if is_blocked(p)]
+
+    if flagged:
+        print("Refusing to commit sensitive or local-artifact file(s):\n", file=sys.stderr)
+        for p in flagged:
+            print(f"  - {p}", file=sys.stderr)
+        print(
+            "\nUnstage them (or override once: ALLOW_SENSITIVE_FILES=1 git commit ...).",
+            file=sys.stderr,
+        )
+        return 1
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

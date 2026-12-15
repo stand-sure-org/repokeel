@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+
+HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+GIT_COMMON_DIR="$(git rev-parse --git-common-dir)"
+
+# 1. Run modular global post-commit hooks
+if [[ -d "$HOOK_DIR/post-commit.d" ]]; then
+  for check in "$HOOK_DIR/post-commit.d"/*; do
+    if [[ -x "$check" && -f "$check" ]]; then
+      "$check" "$@"
+    fi
+  done
+fi
+
+# 2. Chain to the repository's local post-commit hook if present and executable
+LOCAL_HOOK="$GIT_COMMON_DIR/hooks/post-commit"
+if [[ -x "$LOCAL_HOOK" && "$(cd "$(dirname "$LOCAL_HOOK")" && pwd -P)/$(basename "$LOCAL_HOOK")" != "$HOOK_DIR/$(basename "$0")" ]]; then
+  exec "$LOCAL_HOOK" "$@"
+fi

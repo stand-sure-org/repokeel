@@ -1,0 +1,181 @@
+# repokeel
+
+[![CI](https://github.com/stand-sure-org/repokeel/actions/workflows/ci.yaml/badge.svg)](https://github.com/stand-sure-org/repokeel/actions/workflows/ci.yaml)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](./LICENSE)
+
+**Keep your multi-repository fleet on an even keel.**
+
+`repokeel` is a single-binary Go CLI for GitHub organization governance, repository security posture, centralized global Git hooks, repository bootstrapping, and daily multi-repo Git & PR workflows — designed with strict safety boundaries for both humans and AI coding agents.
+
+---
+
+## Features
+
+| Area | Commands | What it does |
+| --- | --- | --- |
+| **GitHub Governance & Security** | `audit`, `fix` | Audits repo settings, Secret Scanning, Push Protection, Dependabot, org/repo rulesets, and required CI checks across an org. `fix` remediates one repo at a time (dry-run by default; `--apply` required). |
+| **Global & Local Git Hooks** | `hooks doctor`, `hooks diff`, `hooks install-repo`, `hooks install-global` | Verifies and distributes modular global Git hooks (`~/.config/git/hooks`) that chain cleanly to per-repo `pre-commit` hooks across worktrees. `install-global` refuses AI agents and non-TTY callers (exit `6`). |
+| **Repository Bootstrapping** | `init` | Scaffolds self-contained GitHub Actions CI (`go`, `python`, `node`, `dotnet`, `generic`), `.gitignore`, optional remote creation & security verification, and local hook installation (dry-run by default). |
+| **Daily Git & PR Workflows** | `cleanup`, `branches`, `dirty`, `ignore`, `pr watch`, `pr list` | Safely returns to default branch & prunes merged branches (worktree-aware), inspects local branch age/sync, scans workspaces concurrently for dirty/stashed/unpushed repos, and waits quietly for decisive PR outcomes with prompt-injection sanitization. |
+
+---
+
+## Installation
+
+### Homebrew (macOS / Linux)
+
+```sh
+brew install stand-sure-org/tap/repokeel
+```
+
+### Go Install
+
+```sh
+go install github.com/stand-sure-org/repokeel/cmd/repokeel@latest
+```
+
+### GitHub Releases
+
+Download a prebuilt archive (`darwin`/`linux`, `amd64`/`arm64`) and verify against `checksums.txt` from the [Releases](https://github.com/stand-sure-org/repokeel/releases) page.
+
+### From Source
+
+```sh
+git clone https://github.com/stand-sure-org/repokeel.git
+cd repokeel
+make install   # installs to ~/.local/bin/repokeel
+```
+
+---
+
+## Prerequisites
+
+- **`git`** — required for local hook and workflow commands
+- **`gh`** (GitHub CLI, authenticated via `gh auth login`) — required for `audit`, `fix`, `init` (remote), and `pr`
+- **`gitleaks`** — required by the embedded global secret-scanning hook (`pre-commit.d/20-gitleaks`)
+- **`python3` (3.9+)** — required by the embedded Python pre-commit/pre-push hooks (stdlib only, no third-party packages)
+- **`pre-commit`** *(optional)* — only needed for `hooks install-repo`
+- **`specify`** *(optional)* — only needed for `init --speckit`
+
+---
+
+## Quick Start
+
+```sh
+# 1. Audit an entire GitHub organization (read-only)
+repokeel audit --org your-org --fail-on-drift
+
+# 2. Preview governance & security fixes for a single repo (dry-run)
+repokeel fix my-service --org your-org
+
+# 3. Apply fixes for that single repo
+repokeel fix my-service --org your-org --apply
+
+# 4. Check global & per-repo Git hook health
+repokeel hooks doctor ~/repos
+
+# 5. Install canonical global hooks interactively (human terminal only)
+repokeel hooks install-global
+
+# 6. Scan a workspace for dirty, stashed, detached, or unpushed repos
+repokeel dirty ~/repos
+
+# 7. Clean up a repo after a PR merges (switch to default branch, ff-only pull, prune merged branches)
+repokeel cleanup .
+
+# 8. Wait quietly for one decisive PR outcome
+repokeel pr watch 42 --repo your-org/my-service
+```
+
+Add `--json` to any subcommand for structured JSON output on stdout.
+
+---
+
+## Configuration (`~/.config/repokeel/config.yaml`)
+
+`repokeel` works with zero configuration using generic open-source defaults. You can optionally place personal or organization defaults in `~/.config/repokeel/config.yaml` (or set `$REPOKEEL_CONFIG` / `--config`):
+
+```yaml
+# Default GitHub org (overridden by --org or $REPOKEEL_ORG)
+org: your-org
+
+audit:
+  # Optional custom regexes for standard CI checks (overridden by --checks-file)
+  standard_checks:
+    - "^CI / test$"
+    - "^Secrets Detection \\(Gitleaks\\)$"
+
+hooks:
+  # Additional entries required in your global gitignore by `hooks doctor`
+  extra_gitignore:
+    - ".env.local"
+
+pr:
+  # Additional GitHub App bots trusted for `## Verdict` extraction
+  # (always requires user.type == "Bot" and matching performed_via_github_app.slug)
+  trusted_bots:
+    - "my-review-bot[bot]"
+
+init:
+  # Optional org reusable workflows per project type (otherwise self-contained CI is generated)
+  reusable_workflows:
+    go: "your-org/ci/.github/workflows/go.yml@<40-char-commit-sha>"
+```
+
+Organization resolution priority: `--org` flag → `REPOKEEL_ORG` env var → `org` in `config.yaml`.
+
+---
+
+## Embedded Global Git Hooks
+
+`repokeel hooks install-global` manages a modular `~/.config/git/hooks/` layout that runs global checks first and then chains to each repository's local `.git/hooks/<stage>` (worktree-safe via `--git-common-dir`):
+
+- `pre-commit.d/10-default-branch` — prevents accidental direct commits to the default branch
+- `pre-commit.d/20-gitleaks` — runs `gitleaks` on staged changes (automatically deduplicated when local `pre-commit` already runs gitleaks)
+- `pre-commit.d/25-no-gitleaks-bypass` — blocks unreviewed inline gitleaks allow directives and `.gitleaksignore` edits
+- `pre-commit.d/30-conflict-markers` — blocks unresolved merge conflict markers
+- `pre-commit.d/35-sensitive-files` — blocks committing private keys, `.env` secrets, and credentials
+- `pre-commit.d/40-large-files` — blocks accidental large binary blobs
+- `pre-commit.d/42-blast-radius` — warns/blocks oversized commits
+- `pre-commit.d/45-case-collisions` — catches case-insensitive filename collisions across macOS/Windows/Linux
+- `pre-commit.d/50-speckit` — optional Spec Kit artifact sync & safe-config guard (no-op outside Spec Kit repos)
+- `pre-commit.d/60-ci-and-test-audit` — warns on CI/guardrail edits and newly skipped tests
+- `pre-push.d/10-no-force-push-default` — prevents force-pushing or deleting the default branch
+
+---
+
+## Exit Codes
+
+### Standard subcommands (`audit`, `fix`, `hooks`, `init`, `cleanup`, `branches`, `dirty`, `ignore`, `pr list`)
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Success / clean |
+| `1` | Drift detected (`audit --fail-on-drift`, `hooks doctor`) or operational failure |
+| `2` | Invalid flags, arguments, or missing required configuration |
+| `6` | Refused by security policy (e.g., agent or non-TTY caller invoking `hooks install-global`) |
+
+### `pr watch`
+
+| Code | State |
+| --- | --- |
+| `0` | `GREEN` (checks passed and held continuously green) |
+| `1` | `FAILED` |
+| `2` | `CHANGES_REQUESTED` |
+| `3` | `MERGED` (and `--on-merge` succeeded, if configured) |
+| `4` | `CLOSED` |
+| `5` | `CONFLICT` |
+| `6` | `MERGED_HOOK_FAILED` |
+| `7` | `PENDING` (when `--once` is set) |
+| `8` | `TIMEOUT` |
+| `9` | Operational or usage error |
+
+---
+
+## Security Model
+
+See [SECURITY.md](./SECURITY.md) for the full threat model, security invariants, and private vulnerability reporting instructions.
+
+## License
+
+Copyright 2026 Stand Sure. Licensed under the [Apache License 2.0](./LICENSE). See [THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md) for third-party dependency attributions.

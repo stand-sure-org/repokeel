@@ -1,0 +1,219 @@
+#!/usr/bin/env python3
+"""Global check: read-only guard for Spec Kit policy and artifact synchronization.
+
+Works against the real alfredoperez/speckit-companion .specify/companion.yml
+schema (blocking shell command hooks in both block and inline flow YAML) and
+checks specs/<feature>/{spec,plan,tasks}.md sync in Spec Kit repositories.
+
+Opt-out per repo: git config --local hooks.speckit false
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+import os
+import re
+import subprocess
+import sys
+
+SPECIFY_DIR = Path(".specify")
+COMPANION_CFG = SPECIFY_DIR / "companion.yml"
+SPECIFY_MARKERS = (
+    COMPANION_CFG,
+    SPECIFY_DIR / "extensions.yml",
+    SPECIFY_DIR / "memory",
+    SPECIFY_DIR / "scripts",
+)
+REQUIRED_ARTIFACTS = ("spec.md", "plan.md", "tasks.md")
+SKIP_IDS = {"speckit", "50-speckit"}
+
+TYPE_COMMAND_RE = re.compile(
+    r"(?:^|[{,\s])['\"]?type['\"]?\s*:\s*['\"]?command['\"]?(?=$|[\s,}])"
+)
+EXEC_KEY_RE = re.compile(
+    r"(?:^|[{,\s])(?:run|command|cmd|shell|script)\s*:"
+)
+
+
+def config_disabled() -> bool:
+    skip = {s.strip() for s in os.environ.get("SKIP", "").split(",") if s.strip()}
+    if skip & SKIP_IDS:
+        return True
+    res = subprocess.run(
+        ["git", "config", "--bool", "--get", "hooks.speckit"],
+        capture_output=True,
+        text=True,
+    )
+    return res.returncode == 0 and res.stdout.strip() == "false"
+
+
+def get_staged_files() -> list[str]:
+    res = subprocess.run(
+        ["git", "diff", "--cached", "--name-only", "-z", "--diff-filter=ACMR"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return [f for f in res.stdout.split("\0") if f]
+
+
+def read_staged_or_disk(rel_path: Path) -> str | None:
+    res = subprocess.run(
+        ["git", "show", f":{rel_path.as_posix()}"],
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode == 0:
+        return res.stdout
+    if rel_path.is_file():
+        return rel_path.read_text(encoding="utf-8")
+    return None
+
+
+def strip_yaml_comment(line: str) -> str:
+    in_single = False
+    in_double = False
+    escaped = False
+    for idx, ch in enumerate(line):
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\" and in_double:
+            escaped = True
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+        elif ch == '"' and not in_single:
+            in_double = not in_double
+        elif ch == "#" and not in_single and not in_double:
+            if idx == 0 or line[idx - 1].isspace():
+                return line[:idx]
+    return line
+
+
+def mask_quoted_values(line: str) -> str:
+    out: list[str] = []
+    i = 0
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if ch in ("'", '"'):
+            quote = ch
+            j = i + 1
+            while j < n:
+                if line[j] == "\\" and quote == '"':
+                    j += 2
+                    continue
+                if line[j] == quote:
+                    j += 1
+                    break
+                j += 1
+            k = j
+            while k < n and line[k].isspace():
+                k += 1
+            if k < n and line[k] == ":":
+                out.append(line[i + 1 : j - 1])
+            else:
+                out.append('""')
+            i = j
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def is_speckit_repo(staged: list[str]) -> bool:
+    if any(m.exists() for m in SPECIFY_MARKERS):
+        return True
+    return any(f.startswith(".specify/") for f in staged)
+
+
+def verify_companion_policy(errors: list[str]) -> None:
+    text = read_staged_or_disk(COMPANION_CFG)
+    if text is None:
+        return
+
+    for lineno, raw_line in enumerate(text.splitlines(), start=1):
+        line = strip_yaml_comment(raw_line).strip()
+        if not line:
+            continue
+        body = re.sub(r"^-\s+", "", line)
+        masked = mask_quoted_values(body)
+        if TYPE_COMMAND_RE.search(body) or EXEC_KEY_RE.search(masked):
+            errors.append(
+                f"{COMPANION_CFG}:{lineno}: shell/command hook detected ({line[:80]})"
+            )
+
+
+def verify_spec_sync(staged: list[str], errors: list[str]) -> None:
+    touched_spec_dirs: set[Path] = set()
+    for file_str in staged:
+        p = Path(file_str)
+        if p.parts and p.parts[0] == "specs" and len(p.parts) >= 3:
+            touched_spec_dirs.add(Path(p.parts[0]) / p.parts[1])
+
+    staged_set = set(staged)
+    for spec_dir in sorted(touched_spec_dirs):
+        if not spec_dir.is_dir():
+            continue
+        present = [name for name in REQUIRED_ARTIFACTS if (spec_dir / name).exists()]
+        if not present:
+            continue
+
+        if (spec_dir / "tasks.md").exists():
+            missing = [
+                name for name in ("spec.md", "plan.md") if not (spec_dir / name).exists()
+            ]
+            if missing:
+                errors.append(
+                    f"{spec_dir}: tasks.md exists without {', '.join(missing)}."
+                )
+
+        staged_in_dir = {
+            name
+            for name in REQUIRED_ARTIFACTS
+            if (spec_dir / name).as_posix() in staged_set
+        }
+        if "spec.md" in staged_in_dir and (spec_dir / "plan.md").exists():
+            if "plan.md" not in staged_in_dir:
+                errors.append(
+                    f"{spec_dir}: spec.md is staged, but existing plan.md is not staged."
+                )
+        if "plan.md" in staged_in_dir and (spec_dir / "tasks.md").exists():
+            if "tasks.md" not in staged_in_dir:
+                errors.append(
+                    f"{spec_dir}: plan.md is staged, but existing tasks.md is not staged."
+                )
+
+
+def main() -> int:
+    if config_disabled():
+        return 0
+    if not SPECIFY_DIR.exists():
+        staged = get_staged_files()
+        if not is_speckit_repo(staged):
+            return 0
+    else:
+        staged = get_staged_files()
+        if not is_speckit_repo(staged):
+            return 0
+
+    errors: list[str] = []
+    verify_companion_policy(errors)
+    verify_spec_sync(staged, errors)
+
+    if errors:
+        print("Pre-commit Spec Kit check failed:\n", file=sys.stderr)
+        for err in errors:
+            print(f"  - {err}", file=sys.stderr)
+        print(
+            "\nUpdate downstream artifacts or remove shell hooks in .specify/companion.yml before committing.",
+            file=sys.stderr,
+        )
+        return 1
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,83 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestLoadMissingDefaultReturnsEmpty(t *testing.T) {
+	dir := t.TempDir()
+	cfg, err := Load(filepath.Join(dir, "missing.yaml"), false)
+	if err != nil {
+		t.Fatalf("expected nil error for missing default config, got %v", err)
+	}
+	if cfg.Org != "" || len(cfg.Hooks.ExtraGitignore) != 0 {
+		t.Fatalf("expected empty config, got %+v", cfg)
+	}
+}
+
+func TestLoadMissingExplicitReturnsError(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := Load(filepath.Join(dir, "missing.yaml"), true); err == nil {
+		t.Fatalf("expected error for missing explicit config")
+	}
+}
+
+func TestLoadValidYAML(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "config.yaml")
+	content := `org: acme-org
+audit:
+  standard_checks:
+    - "^ci / test$"
+  skip_repos:
+    - demo-repo
+hooks:
+  extra_gitignore:
+    - ".secrets.local"
+pr:
+  trusted_bots:
+    - "acme-bot[bot]"
+init:
+  reusable_workflows:
+    go: "acme-org/ci/.github/workflows/go.yml@0123456789abcdef0123456789abcdef01234567"
+`
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(p, true)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	if cfg.Org != "acme-org" {
+		t.Errorf("Org=%q, want acme-org", cfg.Org)
+	}
+	if len(cfg.Audit.StandardChecks) != 1 || cfg.Audit.StandardChecks[0] != "^ci / test$" {
+		t.Errorf("unexpected StandardChecks: %+v", cfg.Audit.StandardChecks)
+	}
+	if len(cfg.Hooks.ExtraGitignore) != 1 || cfg.Hooks.ExtraGitignore[0] != ".secrets.local" {
+		t.Errorf("unexpected ExtraGitignore: %+v", cfg.Hooks.ExtraGitignore)
+	}
+	if len(cfg.PR.TrustedBots) != 1 || cfg.PR.TrustedBots[0] != "acme-bot[bot]" {
+		t.Errorf("unexpected TrustedBots: %+v", cfg.PR.TrustedBots)
+	}
+	if cfg.Init.ReusableWorkflows["go"] == "" {
+		t.Errorf("expected go reusable workflow")
+	}
+}
+
+func TestResolveOrgPriority(t *testing.T) {
+	cfg := Config{Org: "from-config"}
+	t.Setenv("REPOKEEL_ORG", "")
+	if got := ResolveOrg("", cfg); got != "from-config" {
+		t.Errorf("got %q, want from-config", got)
+	}
+	t.Setenv("REPOKEEL_ORG", "from-env")
+	if got := ResolveOrg("", cfg); got != "from-env" {
+		t.Errorf("got %q, want from-env", got)
+	}
+	if got := ResolveOrg("from-flag", cfg); got != "from-flag" {
+		t.Errorf("got %q, want from-flag", got)
+	}
+}

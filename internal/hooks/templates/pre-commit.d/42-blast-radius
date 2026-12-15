@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""Global check: blast-radius guard against runaway agentic commits.
+
+Blocks commits staging too many files (default > 50) or adding too many lines
+(default > 5000), excluding lockfiles and allowing initial bootstrap commits.
+
+Configure limits: git config --local hooks.maxStagedFiles 100
+                  git config --local hooks.maxAddedLines 10000
+Opt-out per repo: git config --local hooks.blastRadius false
+Opt-out one-shot: ALLOW_LARGE_COMMIT=1 git commit ...
+                  or SKIP=blast-radius git commit ...
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+DEFAULT_MAX_FILES = 50
+DEFAULT_MAX_LINES = 5000
+SKIP_IDS = {"blast-radius", "large-commit", "42-blast-radius"}
+
+LOCKFILES = {
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "bun.lock",
+    "bun.lockb",
+    "uv.lock",
+    "poetry.lock",
+    "pipfile.lock",
+    "cargo.lock",
+    "go.sum",
+    "mix.lock",
+    "gemfile.lock",
+    "composer.lock",
+    "flake.lock",
+    "podfile.lock",
+    "package.resolved",
+}
+
+
+def is_opted_out() -> bool:
+    if os.environ.get("ALLOW_LARGE_COMMIT") == "1":
+        return True
+    skip = {s.strip() for s in os.environ.get("SKIP", "").split(",") if s.strip()}
+    if skip & SKIP_IDS:
+        return True
+    res = subprocess.run(
+        ["git", "config", "--bool", "--get", "hooks.blastRadius"],
+        capture_output=True,
+        text=True,
+    )
+    return res.returncode == 0 and res.stdout.strip() == "false"
+
+
+def get_int_config(key: str, default: int) -> int:
+    res = subprocess.run(
+        ["git", "config", "--int", "--get", key],
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode == 0:
+        try:
+            val = int(res.stdout.strip())
+            if val > 0:
+                return val
+        except ValueError:
+            pass
+    return default
+
+
+def main() -> int:
+    if is_opted_out():
+        return 0
+
+    # Allow initial bootstrap commit (no HEAD yet)
+    if subprocess.run(["git", "rev-parse", "--verify", "HEAD"], capture_output=True).returncode != 0:
+        return 0
+
+    max_files = get_int_config("hooks.maxStagedFiles", DEFAULT_MAX_FILES)
+    max_lines = get_int_config("hooks.maxAddedLines", DEFAULT_MAX_LINES)
+
+    res = subprocess.run(
+        ["git", "diff", "--cached", "--numstat", "-z", "--no-renames"],
+        capture_output=True,
+        check=True,
+    )
+    if not res.stdout:
+        return 0
+
+    file_count = 0
+    added_lines = 0
+    for entry in res.stdout.split(b"\x00"):
+        if not entry:
+            continue
+        parts = entry.decode("utf-8", errors="replace").split("\t", 2)
+        if len(parts) != 3:
+            continue
+        add_str, _del_str, path = parts
+        if Path(path).name.lower() in LOCKFILES:
+            continue
+        file_count += 1
+        if add_str.isdigit():
+            added_lines += int(add_str)
+
+    errors: list[str] = []
+    if file_count > max_files:
+        errors.append(f"{file_count} staged files exceeds limit of {max_files}")
+    if added_lines > max_lines:
+        errors.append(f"{added_lines} added lines exceeds limit of {max_lines} (excluding lockfiles)")
+
+    if errors:
+        print("Refusing unusually large commit (blast-radius guard):\n", file=sys.stderr)
+        for err in errors:
+            print(f"  - {err}", file=sys.stderr)
+        print(
+            "\nCheck `git status` for unintended files, split the commit, or override once:\n"
+            "  ALLOW_LARGE_COMMIT=1 git commit ...",
+            file=sys.stderr,
+        )
+        return 1
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Ensure Homebrew and ~/.local/bin tools (gitleaks, python3, etc.) are reachable
+# even when Git is invoked from GUI apps with a minimal PATH.
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+
+HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+GIT_COMMON_DIR="$(git rev-parse --git-common-dir)"
+
+# 1. Run modular global checks in lexicographic order
+if [[ -d "$HOOK_DIR/pre-commit.d" ]]; then
+  for check in "$HOOK_DIR/pre-commit.d"/*; do
+    if [[ -x "$check" && -f "$check" ]]; then
+      "$check"
+    fi
+  done
+fi
+
+# 2. Chain to the repository's local pre-commit hook if present and executable
+LOCAL_HOOK="$GIT_COMMON_DIR/hooks/pre-commit"
+if [[ -x "$LOCAL_HOOK" && "$(cd "$(dirname "$LOCAL_HOOK")" && pwd -P)/$(basename "$LOCAL_HOOK")" != "$HOOK_DIR/$(basename "$0")" ]]; then
+  exec "$LOCAL_HOOK" "$@"
+fi

@@ -1,0 +1,23 @@
+name: Feature Request
+description: Suggest a new check, subcommand, or enhancement for repokeel
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What workflow or governance problem does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the CLI UX, flags, or config fields you envision.
+    validations:
+      required: true
+  - type: textarea
+    id: security
+    attributes:
+      label: Security / safety considerations
+      description: Does this mutate GitHub state, local repos, or hooks? How should dry-run / blast-radius limits apply?

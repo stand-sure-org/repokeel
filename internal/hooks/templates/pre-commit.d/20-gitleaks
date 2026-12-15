@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Global check: scan staged changes for hardcoded secrets with gitleaks.
+# Opt-out per repo: git config --local hooks.gitleaks false
+# Opt-out one-shot: SKIP=gitleaks git commit ...
+set -euo pipefail
+
+if [[ -n "${SKIP:-}" ]]; then
+  IFS=',' read -ra _skip_ids <<< "$SKIP"
+  for _id in "${_skip_ids[@]}"; do
+    _id="${_id#"${_id%%[![:space:]]*}"}"
+    _id="${_id%"${_id##*[![:space:]]}"}"
+    case "$_id" in
+      gitleaks|gitleaks-system|gitleaks-docker|20-gitleaks)
+        exit 0
+        ;;
+    esac
+  done
+fi
+
+if [[ "$(git config --bool --get hooks.gitleaks 2>/dev/null || echo true)" == "false" ]]; then
+  exit 0
+fi
+
+# Deduplicate: if this repo has an installed local pre-commit framework hook AND
+# .pre-commit-config.yaml already configures a gitleaks hook, let local pre-commit run it.
+GIT_COMMON_DIR="$(git rev-parse --git-common-dir)"
+LOCAL_HOOK="$GIT_COMMON_DIR/hooks/pre-commit"
+if [[ -f ".pre-commit-config.yaml" && -x "$LOCAL_HOOK" ]]; then
+  if grep -q 'pre-commit' "$LOCAL_HOOK" 2>/dev/null \
+     && grep -Eq '^[[:space:]]*-[[:space:]]+id:[[:space:]]*gitleaks([[:space:]]|$|-)' .pre-commit-config.yaml 2>/dev/null; then
+    exit 0
+  fi
+fi
+
+if ! command -v gitleaks >/dev/null 2>&1; then
+  echo "ERROR: gitleaks not found on PATH (see https://github.com/gitleaks/gitleaks#installing)" >&2
+  exit 1
+fi
+
+exec gitleaks git --pre-commit --redact --staged --verbose

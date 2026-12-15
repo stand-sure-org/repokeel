@@ -1,0 +1,295 @@
+package audit
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"sort"
+
+	"github.com/stand-sure-org/repokeel/internal/ghclient"
+)
+
+// SecurityPatch lists individual security controls to enable.
+type SecurityPatch struct {
+	SecretScanning            bool `json:"secret_scanning,omitempty"`
+	PushProtection            bool `json:"push_protection,omitempty"`
+	DependabotAlerts          bool `json:"dependabot_alerts,omitempty"`
+	DependabotSecurityUpdates bool `json:"dependabot_security_updates,omitempty"`
+}
+
+// Empty reports whether no security remediation actions are planned.
+func (s SecurityPatch) Empty() bool {
+	return !s.SecretScanning && !s.PushProtection && !s.DependabotAlerts && !s.DependabotSecurityUpdates
+}
+
+// GovernancePlan describes planned (or applied) changes for a single repository.
+type GovernancePlan struct {
+	Org             string          `json:"org"`
+	Repo            string          `json:"repo"`
+	Applied         bool            `json:"applied"`
+	SettingsPatch   map[string]bool `json:"settings_patch,omitempty"`
+	SecurityPatch   SecurityPatch   `json:"security_patch,omitempty"`
+	ChecksToAdd     []CheckRunRef   `json:"checks_to_add,omitempty"`
+	ChecksToRemove  []string        `json:"checks_to_remove,omitempty"`
+	RulesetsToPrune []RulesetRef    `json:"rulesets_to_prune,omitempty"`
+	Skipped         []string        `json:"skipped,omitempty"`
+}
+
+// HasChanges reports whether any remediation action is planned.
+func (p GovernancePlan) HasChanges() bool {
+	return len(p.SettingsPatch) > 0 ||
+		!p.SecurityPatch.Empty() ||
+		len(p.ChecksToAdd) > 0 ||
+		len(p.ChecksToRemove) > 0 ||
+		len(p.RulesetsToPrune) > 0
+}
+
+// FixOptions controls which remediation categories run and whether writes execute.
+type FixOptions struct {
+	Options
+	Apply                  bool
+	Settings               bool
+	Security               bool
+	Checks                 bool
+	PruneRedundantRulesets bool
+}
+
+// PlanFix builds a dry-run GovernancePlan (zero mutating calls).
+func (a *Auditor) PlanFix(ctx context.Context, opts FixOptions, repoName string) (GovernancePlan, RepoAuditReport, error) {
+	rep, err := a.AuditRepo(ctx, opts.Options, repoName)
+	if err != nil {
+		return GovernancePlan{}, RepoAuditReport{}, err
+	}
+
+	plan := GovernancePlan{
+		Org:  rep.Org,
+		Repo: rep.Repo,
+	}
+
+	if opts.Settings && len(rep.SettingsDrift) > 0 {
+		plan.SettingsPatch = make(map[string]bool, len(rep.SettingsDrift))
+		for k, d := range rep.SettingsDrift {
+			plan.SettingsPatch[k] = d.Want
+		}
+	}
+
+	if opts.Security {
+		if rep.Security.SecretScanning == StateDisabled {
+			plan.SecurityPatch.SecretScanning = true
+		} else if rep.Security.SecretScanning == StateEnforced {
+			plan.Skipped = append(plan.Skipped, "secret_scanning: org-enforced")
+		}
+		if rep.Security.PushProtection == StateDisabled {
+			plan.SecurityPatch.PushProtection = true
+		} else if rep.Security.PushProtection == StateEnforced {
+			plan.Skipped = append(plan.Skipped, "push_protection: org-enforced")
+		}
+		if rep.Security.DependabotAlerts == StateDisabled {
+			plan.SecurityPatch.DependabotAlerts = true
+		} else if rep.Security.DependabotAlerts == StateEnforced {
+			plan.Skipped = append(plan.Skipped, "dependabot_alerts: org-enforced")
+		}
+		if rep.Security.DependabotSecurityUpdates == StateDisabled {
+			plan.SecurityPatch.DependabotSecurityUpdates = true
+		} else if rep.Security.DependabotSecurityUpdates == StateEnforced {
+			plan.Skipped = append(plan.Skipped, "dependabot_security_updates: org-enforced")
+		}
+	}
+
+	if opts.Checks {
+		if rep.NoCIObserved {
+			plan.Skipped = append(plan.Skipped, "required_checks: no CI observed on recent merged PRs")
+		} else {
+			obsByName := make(map[string]CheckRunRef, len(rep.ObservedChecks))
+			for _, o := range rep.ObservedChecks {
+				obsByName[o.Name] = o
+			}
+			for _, name := range rep.UnrequiredChecks {
+				if ref, ok := obsByName[name]; ok {
+					plan.ChecksToAdd = append(plan.ChecksToAdd, ref)
+				}
+			}
+			plan.ChecksToRemove = append(plan.ChecksToRemove, rep.MissingChecks...)
+		}
+	}
+
+	if opts.PruneRedundantRulesets && len(rep.RedundantRulesets) > 0 {
+		plan.RulesetsToPrune = append(plan.RulesetsToPrune, rep.RedundantRulesets...)
+	}
+
+	return plan, rep, nil
+}
+
+// ApplyFix executes a GovernancePlan when opts.Apply is true; otherwise returns the dry-run plan untouched.
+func (a *Auditor) ApplyFix(ctx context.Context, opts FixOptions, repoName string) (GovernancePlan, error) {
+	plan, rep, err := a.PlanFix(ctx, opts, repoName)
+	if err != nil {
+		return GovernancePlan{}, err
+	}
+	if !opts.Apply || !plan.HasChanges() {
+		return plan, nil
+	}
+
+	// 1. Apply standard repo settings + security_and_analysis PATCH
+	patch := make(map[string]any)
+	for k, v := range plan.SettingsPatch {
+		patch[k] = v
+	}
+	secAnalysis := make(map[string]any)
+	if plan.SecurityPatch.SecretScanning {
+		secAnalysis["secret_scanning"] = map[string]string{"status": "enabled"}
+	}
+	if plan.SecurityPatch.PushProtection {
+		secAnalysis["secret_scanning_push_protection"] = map[string]string{"status": "enabled"}
+	}
+	if plan.SecurityPatch.DependabotSecurityUpdates {
+		secAnalysis["dependabot_security_updates"] = map[string]string{"status": "enabled"}
+	}
+	if len(secAnalysis) > 0 {
+		patch["security_and_analysis"] = secAnalysis
+	}
+	if len(patch) > 0 {
+		if err := a.GH.PatchRepo(ctx, plan.Org, plan.Repo, patch); err != nil {
+			return plan, fmt.Errorf("patch repo %s/%s: %w", plan.Org, plan.Repo, err)
+		}
+	}
+
+	// 2. Enable Dependabot alerts / automated security fixes endpoints if needed
+	if plan.SecurityPatch.DependabotAlerts {
+		if err := a.GH.EnableVulnerabilityAlerts(ctx, plan.Org, plan.Repo); err != nil {
+			return plan, fmt.Errorf("enable vulnerability alerts: %w", err)
+		}
+	}
+	if plan.SecurityPatch.DependabotSecurityUpdates {
+		// Best-effort secondary endpoint for orgs where PATCH security_and_analysis doesn't flip automated fixes
+		_ = a.GH.EnableAutomatedSecurityFixes(ctx, plan.Org, plan.Repo)
+	}
+
+	// 3. Reconcile required status checks ruleset
+	if len(plan.ChecksToAdd) > 0 || len(plan.ChecksToRemove) > 0 {
+		if err := a.applyRequiredChecks(ctx, plan, rep); err != nil {
+			return plan, err
+		}
+	}
+
+	// 4. Prune redundant baseline-only repository rulesets if requested
+	for _, rs := range plan.RulesetsToPrune {
+		if err := a.GH.DeleteRepoRuleset(ctx, plan.Org, plan.Repo, rs.ID); err != nil {
+			return plan, fmt.Errorf("delete redundant ruleset %d (%s): %w", rs.ID, rs.Name, err)
+		}
+	}
+
+	plan.Applied = true
+	return plan, nil
+}
+
+func (a *Auditor) applyRequiredChecks(ctx context.Context, plan GovernancePlan, rep RepoAuditReport) error {
+	obsByName := make(map[string]CheckRunRef, len(rep.ObservedChecks))
+	for _, o := range rep.ObservedChecks {
+		obsByName[o.Name] = o
+	}
+	removeSet := make(map[string]bool, len(plan.ChecksToRemove))
+	for _, r := range plan.ChecksToRemove {
+		removeSet[r] = true
+	}
+
+	desired := make(map[string]CheckRunRef)
+	for _, existing := range rep.RequiredChecks {
+		if removeSet[existing] {
+			continue
+		}
+		if ref, ok := obsByName[existing]; ok {
+			desired[existing] = ref
+		} else {
+			desired[existing] = CheckRunRef{Name: existing}
+		}
+	}
+	for _, add := range plan.ChecksToAdd {
+		desired[add.Name] = add
+	}
+
+	names := make([]string, 0, len(desired))
+	for k := range desired {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+
+	reqChecks := make([]ghclient.RequiredStatusCheck, 0, len(names))
+	for _, name := range names {
+		ref := desired[name]
+		item := ghclient.RequiredStatusCheck{Context: ref.Name}
+		if ref.AppID > 0 {
+			id := ref.AppID
+			item.IntegrationID = &id
+		}
+		reqChecks = append(reqChecks, item)
+	}
+
+	// Find an existing repo branch ruleset containing required_status_checks, if any.
+	summaries, err := a.GH.ListRepoRulesets(ctx, plan.Org, plan.Repo)
+	if err != nil {
+		return err
+	}
+	for _, s := range summaries {
+		if s.SourceType != "Repository" || s.Target != "branch" {
+			continue
+		}
+		detail, err := a.GH.GetRepoRuleset(ctx, plan.Org, plan.Repo, s.ID)
+		if err != nil {
+			continue
+		}
+		for i, rule := range detail.Rules {
+			if rule.Type == "required_status_checks" {
+				// Preserve existing strict_required_status_checks_policy instead of resetting to false.
+				var existingParams ghclient.RequiredStatusChecksParams
+				if len(rule.Parameters) > 0 {
+					_ = json.Unmarshal(rule.Parameters, &existingParams)
+				}
+				existingParams.RequiredStatusChecks = reqChecks
+				rawParams, err := json.Marshal(existingParams)
+				if err != nil {
+					return err
+				}
+				detail.Rules[i].Parameters = rawParams
+				payload := map[string]any{
+					"name":          detail.Name,
+					"target":        detail.Target,
+					"enforcement":   detail.Enforcement,
+					"bypass_actors": detail.BypassActors,
+					"conditions":    detail.Conditions,
+					"rules":         detail.Rules,
+				}
+				return a.GH.UpdateRepoRuleset(ctx, plan.Org, plan.Repo, detail.ID, payload)
+			}
+		}
+	}
+
+	// Otherwise create a new dedicated required-checks ruleset inheriting org bypass actors.
+	baseline := a.loadOrgBaseline(ctx, plan.Org)
+	bypass := baseline.bypassActors
+	if bypass == nil {
+		bypass = []ghclient.BypassActor{}
+	}
+	payload := map[string]any{
+		"name":          "required-checks",
+		"target":        "branch",
+		"enforcement":   "active",
+		"bypass_actors": bypass,
+		"conditions": map[string]any{
+			"ref_name": map[string]any{
+				"include": []string{"~DEFAULT_BRANCH"},
+				"exclude": []string{},
+			},
+		},
+		"rules": []map[string]any{
+			{
+				"type": "required_status_checks",
+				"parameters": map[string]any{
+					"strict_required_status_checks_policy": false,
+					"required_status_checks":               reqChecks,
+				},
+			},
+		},
+	}
+	return a.GH.CreateRepoRuleset(ctx, plan.Org, plan.Repo, payload)
+}

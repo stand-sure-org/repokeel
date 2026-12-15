@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""Global check: block silent gitleaks bypasses (inline allow directive, .gitleaksignore, .gitleaks.toml).
+
+Agents sometimes add an inline gitleaks allow directive or edit `.gitleaksignore`
+after a secret scan fails. Require an explicit override so bypasses are always intentional.
+
+Opt-out per repo: git config --local hooks.noGitleaksBypass false
+Opt-out one-shot: ALLOW_GITLEAKS_BYPASS=1 git commit ...
+                  or SKIP=no-gitleaks-bypass git commit ...
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+SKIP_IDS = {"no-gitleaks-bypass", "gitleaks-bypass", "25-no-gitleaks-bypass"}
+GITLEAKS_CONFIG_NAMES = {".gitleaksignore", ".gitleaks.toml"}
+ALLOW_DIRECTIVE_RE = re.compile(r"gitleaks\s*:\s*allow\b", re.IGNORECASE)
+
+
+def is_opted_out() -> bool:
+    if os.environ.get("ALLOW_GITLEAKS_BYPASS") == "1":
+        return True
+    skip = {s.strip() for s in os.environ.get("SKIP", "").split(",") if s.strip()}
+    if skip & SKIP_IDS:
+        return True
+    res = subprocess.run(
+        ["git", "config", "--bool", "--get", "hooks.noGitleaksBypass"],
+        capture_output=True,
+        text=True,
+    )
+    return res.returncode == 0 and res.stdout.strip() == "false"
+
+
+def main() -> int:
+    if is_opted_out():
+        return 0
+
+    staged_res = subprocess.run(
+        ["git", "diff", "--cached", "--name-only", "-z", "--no-renames", "--diff-filter=ACMR"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    staged_files = [f for f in staged_res.stdout.split("\0") if f]
+    if not staged_files:
+        return 0
+
+    findings: list[str] = []
+
+    for f in staged_files:
+        if Path(f).name in GITLEAKS_CONFIG_NAMES:
+            findings.append(f"staged modification to gitleaks config/ignore file: {f}")
+
+    diff_res = subprocess.run(
+        ["git", "diff", "--cached", "-U0", "--no-color", "--no-renames", "--diff-filter=ACM"],
+        capture_output=True,
+        text=True,
+        errors="replace",
+        check=True,
+    )
+    current_file = ""
+    for line in diff_res.stdout.splitlines():
+        if line.startswith("+++ b/"):
+            current_file = line[6:]
+            continue
+        if line.startswith("+") and not line.startswith("+++"):
+            added = line[1:]
+            if ALLOW_DIRECTIVE_RE.search(added):
+                findings.append(f"{current_file}: added inline gitleaks allow directive")
+
+    if findings:
+        print("Refusing commit containing a gitleaks bypass:\n", file=sys.stderr)
+        for item in findings:
+            print(f"  - {item}", file=sys.stderr)
+        print(
+            "\nIf this bypass is intentional and reviewed, override once with:\n"
+            "  ALLOW_GITLEAKS_BYPASS=1 git commit ...",
+            file=sys.stderr,
+        )
+        return 1
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

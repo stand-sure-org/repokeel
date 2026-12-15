@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""Global check: block commits containing unresolved Git merge conflict markers.
+
+Inspects staged blob contents (skipping binary files and symlinks). Requires a
+complete conflict block (<<<<<<< ... ======= ... >>>>>>>) so standalone Markdown
+or reST '=======' headings do not trigger false positives.
+
+Opt-out per repo: git config --local hooks.conflictMarkers false
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+import sys
+
+OPEN_RE = re.compile(rb"^<<<<<<<(?: |$)", re.MULTILINE)
+MID_RE = re.compile(rb"^=======$", re.MULTILINE)
+CLOSE_RE = re.compile(rb"^>>>>>>>(?: |$)", re.MULTILINE)
+SKIP_IDS = {"check-merge-conflict", "conflict-markers", "30-conflict-markers"}
+
+
+def config_disabled() -> bool:
+    skip = {s.strip() for s in os.environ.get("SKIP", "").split(",") if s.strip()}
+    if skip & SKIP_IDS:
+        return True
+    res = subprocess.run(
+        ["git", "config", "--bool", "--get", "hooks.conflictMarkers"],
+        capture_output=True,
+        text=True,
+    )
+    return res.returncode == 0 and res.stdout.strip() == "false"
+
+
+def get_staged_entries() -> list[tuple[str, str, str]]:
+    """Return list of (mode, oid, path) for added/copied/modified staged files."""
+    res = subprocess.run(
+        ["git", "diff", "--cached", "--raw", "-z", "--no-renames", "--diff-filter=ACM"],
+        capture_output=True,
+        check=True,
+    )
+    if not res.stdout:
+        return []
+    parts = res.stdout.split(b"\x00")
+    entries: list[tuple[str, str, str]] = []
+    i = 0
+    while i + 1 < len(parts):
+        meta = parts[i].decode("utf-8", errors="replace").strip()
+        path = parts[i + 1].decode("utf-8", errors="replace")
+        i += 2
+        if not meta or not path:
+            continue
+        # Format: :<oldmode> <newmode> <oldoid> <newoid> <status>
+        fields = meta.lstrip(":").split()
+        if len(fields) < 5:
+            continue
+        new_mode, new_oid = fields[1], fields[3]
+        # Skip symlinks (120000) and submodules (160000)
+        if new_mode not in ("100644", "100755"):
+            continue
+        entries.append((new_mode, new_oid, path))
+    return entries
+
+
+def has_conflict_block(data: bytes) -> int | None:
+    """Return 1-based line number of first conflict block, or None."""
+    if b"\x00" in data[:8192]:
+        return None
+    if b"<<<<<<<" not in data or b">>>>>>>" not in data:
+        return None
+    # Normalize CRLF so regexes match cleanly
+    norm = data.replace(b"\r\n", b"\n")
+    in_conflict = False
+    saw_mid = False
+    open_line = 0
+    for lineno, line in enumerate(norm.split(b"\n"), start=1):
+        if line == b"<<<<<<<" or line.startswith(b"<<<<<<< "):
+            in_conflict = True
+            saw_mid = False
+            open_line = lineno
+        elif in_conflict and line == b"=======":
+            saw_mid = True
+        elif in_conflict and saw_mid and (line == b">>>>>>>" or line.startswith(b">>>>>>> ")):
+            return open_line
+    return None
+
+
+def main() -> int:
+    if config_disabled():
+        return 0
+
+    flagged: list[tuple[str, int]] = []
+    for _mode, oid, path in get_staged_entries():
+        res = subprocess.run(
+            ["git", "cat-file", "blob", oid],
+            capture_output=True,
+            check=True,
+        )
+        line = has_conflict_block(res.stdout)
+        if line is not None:
+            flagged.append((path, line))
+
+    if flagged:
+        print("Refusing to commit unresolved merge conflict marker(s):\n", file=sys.stderr)
+        for path, line in flagged:
+            print(f"  - {path}:{line}", file=sys.stderr)
+        print(
+            "\nResolve conflicts before committing (or opt out: git config --local hooks.conflictMarkers false).",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

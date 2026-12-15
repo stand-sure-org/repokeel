@@ -1,0 +1,13 @@
+/repokeel
+/dist/
+*.test
+*.out
+coverage.html
+.DS_Store
+.idea/
+*.iml
+.claude/
+.specify/
+.spec-context.json
+__pycache__/
+*.pyc

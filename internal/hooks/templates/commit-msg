@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+HOOK_NAME="$(basename "$0")"
+GIT_COMMON_DIR="$(git rev-parse --git-common-dir)"
+LOCAL_HOOK="$GIT_COMMON_DIR/hooks/$HOOK_NAME"
+
+# Forward arguments and stdin directly to the repository's local hook if present
+if [[ -x "$LOCAL_HOOK" && "$(cd "$(dirname "$LOCAL_HOOK")" && pwd -P)/$(basename "$LOCAL_HOOK")" != "$HOOK_DIR/$HOOK_NAME" ]]; then
+  exec "$LOCAL_HOOK" "$@"
+fi

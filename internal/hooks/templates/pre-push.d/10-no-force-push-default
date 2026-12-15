@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""Global pre-push check: block force-pushes and deletions of the default branch.
+
+Reads ref update lines from stdin (`<local-ref> <local-oid> <remote-ref> <remote-oid>`).
+Allows fast-forward pushes and initial branch creation.
+
+Opt-out per repo: git config --local hooks.allowForcePushDefault true
+Opt-out one-shot: ALLOW_FORCE_PUSH_DEFAULT=1 git push ...
+                  or SKIP=no-force-push-default git push ...
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+
+SKIP_IDS = {"no-force-push-default", "10-no-force-push-default"}
+
+
+def is_opted_out() -> bool:
+    if os.environ.get("ALLOW_FORCE_PUSH_DEFAULT") == "1":
+        return True
+    skip = {s.strip() for s in os.environ.get("SKIP", "").split(",") if s.strip()}
+    if skip & SKIP_IDS:
+        return True
+    for key, opt_val in (
+        ("hooks.allowForcePushDefault", "true"),
+        ("hooks.noForcePushDefault", "false"),
+    ):
+        res = subprocess.run(
+            ["git", "config", "--bool", "--get", key],
+            capture_output=True,
+            text=True,
+        )
+        if res.returncode == 0 and res.stdout.strip() == opt_val:
+            return True
+    return False
+
+
+def resolve_default_branch(remote: str) -> str | None:
+    res = subprocess.run(
+        ["git", "symbolic-ref", "--quiet", f"refs/remotes/{remote}/HEAD"],
+        capture_output=True,
+        text=True,
+    )
+    prefix = f"refs/remotes/{remote}/"
+    if res.returncode == 0 and res.stdout.strip().startswith(prefix):
+        return res.stdout.strip()[len(prefix) :]
+
+    res = subprocess.run(
+        ["git", "config", "--get", "init.defaultBranch"],
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode == 0 and res.stdout.strip():
+        return res.stdout.strip()
+
+    for candidate in ("main", "master", "trunk"):
+        r = subprocess.run(
+            ["git", "show-ref", "--verify", "--quiet", f"refs/heads/{candidate}"],
+            capture_output=True,
+        )
+        if r.returncode == 0:
+            return candidate
+    return None
+
+
+def is_zero_oid(oid: str) -> bool:
+    return bool(oid) and set(oid) == {"0"}
+
+
+def main() -> int:
+    if is_opted_out():
+        return 0
+
+    remote = sys.argv[1] if len(sys.argv) > 1 else "origin"
+    default_branch = resolve_default_branch(remote)
+    if not default_branch:
+        return 0
+
+    target_ref = f"refs/heads/{default_branch}"
+
+    for raw in sys.stdin:
+        parts = raw.strip().split()
+        if len(parts) != 4:
+            continue
+        _local_ref, local_oid, remote_ref, remote_oid = parts
+        if remote_ref != target_ref:
+            continue
+
+        if is_zero_oid(local_oid):
+            print(
+                f"Refusing to delete default branch '{default_branch}' on remote '{remote}'.\n"
+                "Override once: ALLOW_FORCE_PUSH_DEFAULT=1 git push ...",
+                file=sys.stderr,
+            )
+            return 1
+
+        if is_zero_oid(remote_oid) or local_oid == remote_oid:
+            continue
+
+        # Ensure remote_oid exists locally and is an ancestor of local_oid (fast-forward)
+        has_remote = subprocess.run(
+            ["git", "cat-file", "-e", f"{remote_oid}^{{commit}}"],
+            capture_output=True,
+        )
+        is_ff = (
+            has_remote.returncode == 0
+            and subprocess.run(
+                ["git", "merge-base", "--is-ancestor", remote_oid, local_oid],
+                capture_output=True,
+            ).returncode
+            == 0
+        )
+        if not is_ff:
+            print(
+                f"Refusing non-fast-forward (force) push to default branch '{default_branch}' on remote '{remote}'.\n"
+                f"  remote: {remote_oid[:12]}\n"
+                f"  local:  {local_oid[:12]}\n"
+                "Override once: ALLOW_FORCE_PUSH_DEFAULT=1 git push ...",
+                file=sys.stderr,
+            )
+            return 1
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

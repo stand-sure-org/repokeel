@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+
+HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+GIT_COMMON_DIR="$(git rev-parse --git-common-dir)"
+
+# Buffer stdin once so both global pre-push.d/* and local hook receive it byte-for-byte
+STDIN_FILE="$(mktemp -t git-pre-push-stdin.XXXXXX)"
+trap 'rm -f "$STDIN_FILE"' EXIT
+cat > "$STDIN_FILE"
+
+# 1. Run modular global pre-push checks
+if [[ -d "$HOOK_DIR/pre-push.d" ]]; then
+  for check in "$HOOK_DIR/pre-push.d"/*; do
+    if [[ -x "$check" && -f "$check" ]]; then
+      "$check" "$@" < "$STDIN_FILE"
+    fi
+  done
+fi
+
+# 2. Chain to the repository's local pre-push hook if present and executable
+LOCAL_HOOK="$GIT_COMMON_DIR/hooks/pre-push"
+if [[ -x "$LOCAL_HOOK" && "$(cd "$(dirname "$LOCAL_HOOK")" && pwd -P)/$(basename "$LOCAL_HOOK")" != "$HOOK_DIR/$(basename "$0")" ]]; then
+  "$LOCAL_HOOK" "$@" < "$STDIN_FILE"
+fi

@@ -1,0 +1,20 @@
+# Changelog
+
+All notable changes to `repokeel` will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.1.0] - 2026-12-15
+
+### Added
+- **GitHub Governance & Security**: `audit` (concurrent read-only org/repo audit) and `fix` (single-repo dry-run-first remediation for repo settings, Secret Scanning, Push Protection, Dependabot, required status checks, and redundant ruleset pruning).
+- **Global & Local Git Hooks**: `hooks doctor`, `hooks diff`, `hooks install-repo`, and human-TTY-only `hooks install-global` with embedded modular pre-commit and pre-push checks.
+- **Repository Bootstrapping**: `init` scaffolding self-contained SHA-pinned GitHub Actions CI workflows (`go`, `python`, `node`, `dotnet`, `generic`), optional remote creation, and `os.OpenRoot` symlink-safe file creation.
+- **Daily Workflows**: `cleanup` (worktree-safe default branch sync and merged-branch pruning), `branches`, `dirty` (concurrent workspace scan with symlink root resolution, stash counts, and `repokeel.ignore`), `ignore`, `pr list`, and `pr watch`.
+- **Security Hardening**:
+  - `pr watch --on-merge` restricted to bare, non-symlink, non-group/world-writable executable script names in `~/.config/repokeel/on-merge.d/` with zero arguments and already-merged refusal.
+  - `pr watch` author trust verification (`OWNER`/`MEMBER`/`COLLABORATOR` or verified `--trusted-bots`) and prompt-injection sanitization + untrusted boundary framing.
+  - Strict validation of org/repo/`owner/repo`/SHA identifiers and `--` terminators across `gh api` and `git`.
+  - Real terminal check (`golang.org/x/term.IsTerminal`), `os.Lstat` symlink refusal, and `os.OpenRoot` confinement.
+- **Configuration**: Optional `~/.config/repokeel/config.yaml` support for personal/organization defaults.

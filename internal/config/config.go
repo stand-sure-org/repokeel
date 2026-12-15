@@ -1,0 +1,100 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"go.yaml.in/yaml/v3"
+)
+
+// Config holds optional user-level defaults loaded from ~/.config/repokeel/config.yaml.
+// All fields are optional; repokeel operates with generic open-source defaults when
+// no config file is present.
+type Config struct {
+	Org   string      `yaml:"org" json:"org,omitempty"`
+	Audit AuditConfig `yaml:"audit" json:"audit,omitempty"`
+	Hooks HooksConfig `yaml:"hooks" json:"hooks,omitempty"`
+	PR    PRConfig    `yaml:"pr" json:"pr,omitempty"`
+	Init  InitConfig  `yaml:"init" json:"init,omitempty"`
+}
+
+// AuditConfig holds optional org-audit defaults.
+type AuditConfig struct {
+	StandardChecks []string `yaml:"standard_checks" json:"standard_checks,omitempty"`
+	SkipRepos      []string `yaml:"skip_repos" json:"skip_repos,omitempty"`
+}
+
+// HooksConfig holds optional global hook verification defaults.
+type HooksConfig struct {
+	ExtraGitignore []string `yaml:"extra_gitignore" json:"extra_gitignore,omitempty"`
+}
+
+// PRConfig holds optional pull request watcher defaults.
+type PRConfig struct {
+	TrustedBots []string `yaml:"trusted_bots" json:"trusted_bots,omitempty"`
+}
+
+// InitConfig holds optional scaffolding overrides (for example, pointing specific
+// project types at an organization's own reusable workflow).
+type InitConfig struct {
+	ReusableWorkflows map[string]string `yaml:"reusable_workflows" json:"reusable_workflows,omitempty"`
+}
+
+// DefaultPath resolves the default repokeel config file path:
+// $REPOKEEL_CONFIG -> $XDG_CONFIG_HOME/repokeel/config.yaml -> ~/.config/repokeel/config.yaml.
+func DefaultPath() (string, error) {
+	if p := strings.TrimSpace(os.Getenv("REPOKEEL_CONFIG")); p != "" {
+		return p, nil
+	}
+	if xdg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdg != "" {
+		return filepath.Join(xdg, "repokeel", "config.yaml"), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".config", "repokeel", "config.yaml"), nil
+}
+
+// Load reads and parses the YAML config at path. If path is empty, DefaultPath() is used.
+// When explicit is false and the file does not exist, an empty Config and nil error are returned.
+func Load(path string, explicit bool) (Config, error) {
+	if strings.TrimSpace(path) == "" {
+		var err error
+		path, err = DefaultPath()
+		if err != nil {
+			if !explicit {
+				return Config{}, nil
+			}
+			return Config{}, err
+		}
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) && !explicit {
+			return Config{}, nil
+		}
+		return Config{}, fmt.Errorf("read config %s: %w", path, err)
+	}
+	var cfg Config
+	if err := yaml.Unmarshal(data, &cfg); err != nil {
+		return Config{}, fmt.Errorf("parse config %s: %w", path, err)
+	}
+	cfg.Org = strings.TrimSpace(cfg.Org)
+	return cfg, nil
+}
+
+// ResolveOrg resolves the target GitHub organization in priority order:
+// explicit flag -> REPOKEEL_ORG env var -> config.yaml org.
+func ResolveOrg(flagVal string, cfg Config) string {
+	if v := strings.TrimSpace(flagVal); v != "" {
+		return v
+	}
+	if v := strings.TrimSpace(os.Getenv("REPOKEEL_ORG")); v != "" {
+		return v
+	}
+	return strings.TrimSpace(cfg.Org)
+}

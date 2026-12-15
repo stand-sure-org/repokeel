@@ -1,0 +1,62 @@
+version: 2
+
+project_name: repokeel
+
+before:
+  hooks:
+    - go mod tidy
+    - go vet ./...
+
+builds:
+  - id: repokeel
+    main: ./cmd/repokeel
+    binary: repokeel
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - darwin
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -X github.com/stand-sure-org/repokeel/internal/cli.Version={{.Version}}
+      - -X github.com/stand-sure-org/repokeel/internal/cli.Commit={{.ShortCommit}}
+
+archives:
+  - id: default
+    formats:
+      - tar.gz
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - THIRD_PARTY_LICENSES.md
+      - README.md
+
+checksum:
+  name_template: "checksums.txt"
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^chore:"
+
+brews:
+  - name: repokeel
+    repository:
+      owner: stand-sure-org
+      name: homebrew-tap
+      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
+    directory: Formula
+    homepage: "https://github.com/stand-sure-org/repokeel"
+    description: "GitHub governance, security posture, Git hooks, and daily workflow CLI"
+    license: "Apache-2.0"
+    skip_upload: '{{ if not .Env.HOMEBREW_TAP_GITHUB_TOKEN }}true{{ else }}auto{{ end }}'
+    test: |
+      assert_match version.to_s, shell_output("#{bin}/repokeel --version")

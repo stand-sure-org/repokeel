@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""Global check: block case-insensitive filename collisions in the Git index.
+
+Prevents macOS APFS / Linux checkout breakage when two tracked paths differ only
+by casing (e.g. `Utils.ts` and `utils.ts`).
+
+Opt-out per repo: git config --local hooks.caseCollisions false
+Opt-out one-shot: SKIP=case-collisions git commit ...
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+import os
+import subprocess
+import sys
+
+SKIP_IDS = {"case-collisions", "check-case-conflict", "45-case-collisions"}
+
+
+def is_opted_out() -> bool:
+    skip = {s.strip() for s in os.environ.get("SKIP", "").split(",") if s.strip()}
+    if skip & SKIP_IDS:
+        return True
+    res = subprocess.run(
+        ["git", "config", "--bool", "--get", "hooks.caseCollisions"],
+        capture_output=True,
+        text=True,
+    )
+    return res.returncode == 0 and res.stdout.strip() == "false"
+
+
+def main() -> int:
+    if is_opted_out():
+        return 0
+
+    res = subprocess.run(
+        ["git", "ls-files", "-z"],
+        capture_output=True,
+        check=True,
+    )
+    paths = [p.decode("utf-8", errors="replace") for p in res.stdout.split(b"\x00") if p]
+
+    by_lower: dict[str, list[str]] = defaultdict(list)
+    for path in paths:
+        by_lower[path.casefold()].append(path)
+
+    collisions = [sorted(set(v)) for v in by_lower.values() if len(set(v)) > 1]
+    if collisions:
+        print("Refusing commit with case-insensitive filename collision(s):\n", file=sys.stderr)
+        for group in sorted(collisions):
+            print(f"  - {'  <->  '.join(group)}", file=sys.stderr)
+        print(
+            "\nRename one of the colliding paths (or opt out: git config --local hooks.caseCollisions false).",
+            file=sys.stderr,
+        )
+        return 1
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Global check: prevent direct commits to the repository's default branch.
+# Opt-out per repo:   git config --local hooks.allowDefaultBranch true
+# Opt-out one-shot:   ALLOW_DEFAULT_BRANCH=1 git commit ...
+#                     or SKIP=prevent-commits-to-default-branch git commit ...
+set -euo pipefail
+
+if [[ "${ALLOW_DEFAULT_BRANCH:-}" == "1" ]]; then
+  exit 0
+fi
+
+# Honor standard pre-commit SKIP env var (comma-separated hook IDs)
+if [[ -n "${SKIP:-}" ]]; then
+  IFS=',' read -ra _skip_ids <<< "$SKIP"
+  for _id in "${_skip_ids[@]}"; do
+    _id="${_id#"${_id%%[![:space:]]*}"}"
+    _id="${_id%"${_id##*[![:space:]]}"}"
+    case "$_id" in
+      prevent-commits-to-default-branch|default-branch|10-default-branch)
+        exit 0
+        ;;
+    esac
+  done
+fi
+
+if [[ "$(git config --bool --get hooks.allowDefaultBranch 2>/dev/null || echo false)" == "true" ]]; then
+  exit 0
+fi
+
+if [[ "$(git config --bool --get hooks.defaultBranch 2>/dev/null || echo true)" == "false" ]]; then
+  exit 0
+fi
+
+# Allow initial bootstrap commit (no commits yet)
+git rev-parse --verify HEAD >/dev/null 2>&1 || exit 0
+
+# Resolve default branch: origin/HEAD -> init.defaultBranch -> main/master/trunk
+default="$(git symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null | sed 's@^refs/remotes/origin/@@' || true)"
+if [[ -z "$default" ]]; then
+  default="$(git config --get init.defaultBranch 2>/dev/null || true)"
+fi
+if [[ -z "$default" ]]; then
+  for c in main master trunk; do
+    if git show-ref --verify --quiet "refs/heads/$c"; then
+      default="$c"
+      break
+    fi
+  done
+fi
+
+[[ -z "$default" ]] && exit 0
+
+current="$(git rev-parse --abbrev-ref HEAD)"
+# Detached HEAD (e.g., interactive rebase / bisect) yields "HEAD", which won't match
+if [[ "$current" == "$default" ]]; then
+  echo "Refusing to commit directly to default branch: $default" >&2
+  echo "Create a branch first:  git switch -c <branch>" >&2
+  echo "Or allow in this repo:  git config --local hooks.allowDefaultBranch true" >&2
+  exit 1
+fi
