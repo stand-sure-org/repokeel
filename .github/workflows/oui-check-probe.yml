@@ -1,0 +1,36 @@
+name: Oui-Check CI Probe (DO NOT MERGE)
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: oui-check-probe-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  oui-merge-checks:
+    uses: stand-sure-org/Oui-DELIVER/.github/workflows/merge-checks-go.yml@feat/containerized-merge-checks
+    with:
+      use_container_checks: true
+      check_image: "ghcr.io/stand-sure-org/oui-checks-go@sha256:45681bbce439fae5f620696c830d77c0d0c65dc19b26bd02c7c74a99335acf54"
+      attestation_store: "oci://ghcr.io/stand-sure-org/oui-check-attestations"
+    secrets:
+      githubToken: ${{ secrets.GITHUB_TOKEN }}
+
+  do-not-merge-probe-guard:
+    name: Intentional Stopper (DO NOT MERGE)
+    needs: [oui-merge-checks]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail intentionally to prevent merge and end probe
+        run: |
+          echo "Tested oui-merge-checks result: ${{ needs.oui-merge-checks.result }}"
+          echo "Intentional failing guard job — DO NOT MERGE this probe PR."
+          exit 1
