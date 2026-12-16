@@ -4,7 +4,7 @@ Thank you for your interest in contributing to `repokeel`!
 
 ## Prerequisites
 
-- **Go 1.25+**
+- **Go 1.26.9+** (includes stdlib `os.Root` security fixes)
 - **git**
 - **gh** (GitHub CLI) — required for live GitHub governance/PR commands (mocked in unit tests)
 - **gitleaks** — required by the embedded global secret-scanning hook
