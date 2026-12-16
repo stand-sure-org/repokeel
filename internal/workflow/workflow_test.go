@@ -131,11 +131,20 @@ func TestPRWatchOnMergeAndVerdictExtraction(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 
-	hookDir := t.TempDir()
-	hookPath := filepath.Join(hookDir, "reload-svc")
-	if err := os.WriteFile(hookPath, []byte("#!/bin/sh\necho deployed\n"), 0o700); err != nil {
+	base := t.TempDir()
+	hookDir := filepath.Join(base, "repokeel", "on-merge.d")
+	if err := os.MkdirAll(hookDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	hookPath := filepath.Join(hookDir, "reload-svc")
+	if err := os.WriteFile(hookPath, []byte("#!/bin/sh\necho deployed\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	resolvedHookPath, err := filepath.EvalSymlinks(hookPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	allRoot := func(os.FileInfo) (uint32, bool) { return 0, true }
 
 	stateSeq := []string{"OPEN", "MERGED"}
 	idx := 0
@@ -145,7 +154,7 @@ func TestPRWatchOnMergeAndVerdictExtraction(t *testing.T) {
 
 	fake := &execx.FakeRunner{
 		Handler: func(_ context.Context, call execx.Call) (execx.Result, error) {
-			if call.Name == hookPath {
+			if call.Name == resolvedHookPath {
 				hookCalled = true
 				hookArgs = call.Args
 				hookEnv = call.Env
@@ -179,12 +188,13 @@ func TestPRWatchOnMergeAndVerdictExtraction(t *testing.T) {
 	}
 
 	outcome, err := workflow.WatchPR(ctx, fake, workflow.PRWatchOptions{
-		Ref:          "11",
-		Repo:         "example-org/example-svc",
-		OnMerge:      "reload-svc",
-		OnMergeDir:   hookDir,
-		DisableEvent: true,
-		Now:          func() time.Time { return now },
+		Ref:            "11",
+		Repo:           "example-org/example-svc",
+		OnMerge:        "reload-svc",
+		OnMergeDir:     hookDir,
+		OnMergeOwnerOf: allRoot,
+		DisableEvent:   true,
+		Now:            func() time.Time { return now },
 		Sleep: func(_ context.Context, d time.Duration) error {
 			now = now.Add(d)
 			return nil
@@ -215,12 +225,13 @@ func TestPRWatchOnMergeAndVerdictExtraction(t *testing.T) {
 	// Already-merged PR on poll 1 MUST refuse running --on-merge unless RunIfAlreadyMerged is set
 	hookCalled = false
 	if _, err := workflow.WatchPR(ctx, fake, workflow.PRWatchOptions{
-		Ref:          "11",
-		Repo:         "example-org/example-svc",
-		OnMerge:      "reload-svc",
-		OnMergeDir:   hookDir,
-		DisableEvent: true,
-		Now:          func() time.Time { return now },
+		Ref:            "11",
+		Repo:           "example-org/example-svc",
+		OnMerge:        "reload-svc",
+		OnMergeDir:     hookDir,
+		OnMergeOwnerOf: allRoot,
+		DisableEvent:   true,
+		Now:            func() time.Time { return now },
 	}); err == nil || hookCalled {
 		t.Fatalf("expected refusal when PR is already merged on poll 1, err=%v hookCalled=%v", err, hookCalled)
 	}

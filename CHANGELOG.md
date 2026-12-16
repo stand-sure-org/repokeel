@@ -5,6 +5,15 @@ All notable changes to `repokeel` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-16
+
+### Security
+- **`pr watch --on-merge` root ownership**: Moved the trusted on-merge hook directory to `/etc/repokeel/on-merge.d` and required root ownership (`uid 0`) and non-group/world-writable permissions across the script, `on-merge.d`, parent `/etc/repokeel`, and resolved ancestor chain up to `/` (handling macOS `/etc` -> `/private/etc`), pinned via `os.OpenRoot` + `f.Stat()` inode verification and executing the resolved real path.
+
+### Fixed
+- **`gitexec.DefaultBranch`**: Verifies that the target of `refs/remotes/<remote>/HEAD` still exists remotely or locally before trusting a stale symref.
+- **`ghclient.ValidateIdent`**: Allows single-leading-dot GitHub repository names (such as org-level `.github` repos) while continuing to reject `.`, `..`, any `..` substring, leading `-`, and path/query separators.
+
 ## [0.1.0] - 2026-12-15
 
 ### Added

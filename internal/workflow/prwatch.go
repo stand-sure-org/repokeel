@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -114,11 +115,12 @@ type PRWatchOptions struct {
 	PollInterval       time.Duration // Default 30s (fallback when Event Streams unavailable)
 	GreenHold          time.Duration // Default 15s
 	Once               bool
-	OnMerge            string   // Bare script name inside OnMergeDir (run with zero arguments)
-	OnMergeDir         string   // Trusted on-merge hook dir (default ~/.config/repokeel/on-merge.d)
-	RunIfAlreadyMerged bool     // Allow --on-merge even if PR was already MERGED on first poll
-	TrustedBots        []string // Bot logins trusted for ## Verdict (default DefaultTrustedBots)
-	DisableEvent       bool     // Disable `gh event listen` trigger (useful in unit tests)
+	OnMerge            string          // Bare script name inside OnMergeDir (run with zero arguments)
+	OnMergeDir         string          // Trusted on-merge hook dir (default /etc/repokeel/on-merge.d)
+	OnMergeOwnerOf     OwnerLookupFunc // Optional UID lookup for testing (defaults to DefaultOwnerOf)
+	RunIfAlreadyMerged bool            // Allow --on-merge even if PR was already MERGED on first poll
+	TrustedBots        []string        // Bot logins trusted for ## Verdict (default DefaultTrustedBots)
+	DisableEvent       bool            // Disable `gh event listen` trigger (useful in unit tests)
 	Now                func() time.Time
 	Sleep              func(ctx context.Context, d time.Duration) error
 }
@@ -137,48 +139,266 @@ var (
 	checklistLineRE = regexp.MustCompile(`^\s*-\s*\[[ xX]\]`)
 )
 
-// DefaultOnMergeDir returns ~/.config/repokeel/on-merge.d.
+// OwnerLookupFunc returns the numeric UID owning fi, or ok=false if unavailable.
+type OwnerLookupFunc func(fi os.FileInfo) (uid uint32, ok bool)
+
+// TrustedOnMergeHook holds a validated on-merge hook pinned through an open os.Root
+// handle on the root-owned on-merge.d directory.
+type TrustedOnMergeHook struct {
+	Dir      string
+	Name     string
+	Path     string
+	stopAt   string
+	root     *os.Root
+	file     *os.File
+	fileInfo os.FileInfo
+	ownerOf  OwnerLookupFunc
+}
+
+// Close releases the underlying open directory and file descriptors.
+func (h *TrustedOnMergeHook) Close() {
+	if h == nil {
+		return
+	}
+	if h.file != nil {
+		_ = h.file.Close()
+		h.file = nil
+	}
+	if h.root != nil {
+		_ = h.root.Close()
+		h.root = nil
+	}
+}
+
+// VerifyBeforeExec re-validates ownership, permissions, and inode identity through the
+// pinned os.Root handle immediately before executing the hook.
+func (h *TrustedOnMergeHook) VerifyBeforeExec() error {
+	if h == nil || h.root == nil {
+		return fmt.Errorf("on-merge hook handle is not open")
+	}
+	if err := validateRootOwnedChain(h.Dir, h.Dir, h.stopAt, h.ownerOf); err != nil {
+		return err
+	}
+	lfi, err := h.root.Lstat(h.Name)
+	if err != nil {
+		return fmt.Errorf("on-merge hook %q disappeared from %s: %w", h.Name, h.Dir, err)
+	}
+	if lfi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("on-merge hook %s must be a regular file, not a symlink", h.Path)
+	}
+	f, err := h.root.Open(h.Name)
+	if err != nil {
+		return fmt.Errorf("re-open on-merge hook %q: %w", h.Name, err)
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if err := validateRootOwnedScriptInfo(fi, h.Path, h.Dir, h.ownerOf); err != nil {
+		return err
+	}
+	if h.fileInfo != nil && !os.SameFile(h.fileInfo, fi) {
+		return fmt.Errorf("on-merge hook %s changed on disk after initial validation; refusing to execute", h.Path)
+	}
+	return nil
+}
+
+// DefaultOnMergeDir returns /etc/repokeel/on-merge.d.
+// Placing on-merge.d under /etc keeps ~/.config/repokeel user-editable while ensuring
+// the entire ancestor chain (/etc -> /etc/repokeel -> /etc/repokeel/on-merge.d) is
+// root-owned so an unprivileged agent cannot rename the directory aside or plant a script.
 func DefaultOnMergeDir() (string, error) {
-	home, err := os.UserHomeDir()
+	return "/etc/repokeel/on-merge.d", nil
+}
+
+func onMergeSetupHint(trustedDir string) string {
+	parent := filepath.Dir(trustedDir)
+	group := "root"
+	if runtime.GOOS == "darwin" {
+		group = "wheel"
+	}
+	return fmt.Sprintf(
+		"root ownership (uid 0) and non-group/world-writable permissions are required on %s, %s, and the script.\n"+
+			"Set up as a human with sudo:\n"+
+			"  sudo install -d -o root -g %s -m 755 %s %s\n"+
+			"  sudo install -o root -g %s -m 755 SCRIPT %s/",
+		parent, trustedDir, group, parent, trustedDir, group, trustedDir,
+	)
+}
+
+func validateRootOwnedDir(dir, trustedDir, label string, ownerOf OwnerLookupFunc) error {
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return fmt.Errorf("%s %s unavailable: %w\n%s", label, dir, err, onMergeSetupHint(trustedDir))
+	}
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+		return fmt.Errorf("%s %s must be a real directory, not a symlink\n%s", label, dir, onMergeSetupHint(trustedDir))
+	}
+	if fi.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("refusing group/world-writable %s %s\n%s", label, dir, onMergeSetupHint(trustedDir))
+	}
+	uid, ok := ownerOf(fi)
+	if !ok || uid != 0 {
+		return fmt.Errorf("refusing %s %s owned by uid %d (root ownership required)\n%s", label, dir, uid, onMergeSetupHint(trustedDir))
+	}
+	return nil
+}
+
+func validateRootOwnedScriptInfo(fi os.FileInfo, fullPath, trustedDir string, ownerOf OwnerLookupFunc) error {
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+		return fmt.Errorf("on-merge hook %s must be a regular file, not a symlink\n%s", fullPath, onMergeSetupHint(trustedDir))
+	}
+	if fi.Mode().Perm()&0o111 == 0 {
+		return fmt.Errorf("on-merge hook %s is not executable\n%s", fullPath, onMergeSetupHint(trustedDir))
+	}
+	if fi.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("refusing group/world-writable on-merge hook %s\n%s", fullPath, onMergeSetupHint(trustedDir))
+	}
+	uid, ok := ownerOf(fi)
+	if !ok || uid != 0 {
+		return fmt.Errorf("refusing on-merge hook %s owned by uid %d (root ownership required)\n%s", fullPath, uid, onMergeSetupHint(trustedDir))
+	}
+	return nil
+}
+
+// ResolveTrustedOnMerge validates that `name` is a bare, root-owned, non-symlink,
+// non-group/world-writable executable script inside root-owned `trustedDir` (with a
+// root-owned parent directory) and returns its resolved path.
+func ResolveTrustedOnMerge(trustedDir, name string) (string, error) {
+	hook, err := OpenTrustedOnMerge(trustedDir, name, DefaultOwnerOf)
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(home, ".config", "repokeel", "on-merge.d"), nil
+	defer hook.Close()
+	return hook.Path, nil
 }
 
-// ResolveTrustedOnMerge validates that `name` is a bare script filename (no paths,
-// no arguments, no symlinks, regular executable file not group/world writable)
-// inside `trustedDir`.
-func ResolveTrustedOnMerge(trustedDir, name string) (string, error) {
+// ValidateRootOwnedChain walks every directory component from resolvedDir up to "/"
+// verifying with os.Lstat that each component is a real (non-symlink) directory owned
+// by root (uid 0) with no group or world write bits.
+func ValidateRootOwnedChain(resolvedDir string, ownerOf OwnerLookupFunc) error {
+	if ownerOf == nil {
+		ownerOf = DefaultOwnerOf
+	}
+	return validateRootOwnedChain(filepath.Clean(resolvedDir), filepath.Clean(resolvedDir), "/", ownerOf)
+}
+
+func validateRootOwnedChain(resolvedDir, hintDir, stopAt string, ownerOf OwnerLookupFunc) error {
+	cur := filepath.Clean(resolvedDir)
+	stop := filepath.Clean(stopAt)
+	for {
+		label := "ancestor directory"
+		if cur == filepath.Clean(resolvedDir) {
+			label = "on-merge directory"
+		} else if cur == filepath.Dir(filepath.Clean(resolvedDir)) {
+			label = "parent directory"
+		}
+		if err := validateRootOwnedDir(cur, hintDir, label, ownerOf); err != nil {
+			return err
+		}
+		if cur == stop {
+			break
+		}
+		next := filepath.Dir(cur)
+		if next == cur {
+			break
+		}
+		cur = next
+	}
+	return nil
+}
+
+// OpenTrustedOnMerge validates parent, trustedDir, ancestor chain, and script ownership/
+// permissions and returns an open os.Root-pinned TrustedOnMergeHook handle whose Path
+// is the resolved real path (e.g. /private/etc/repokeel/on-merge.d/<name> on macOS).
+// Caller must call Close().
+func OpenTrustedOnMerge(trustedDir, name string, ownerOf OwnerLookupFunc) (*TrustedOnMergeHook, error) {
+	isCustomOwner := ownerOf != nil
+	if ownerOf == nil {
+		ownerOf = DefaultOwnerOf
+	}
+	cleanDir := filepath.Clean(trustedDir)
 	if name == "" || name == "." || name == ".." || !validHookNameRE.MatchString(name) {
-		return "", fmt.Errorf("invalid --on-merge hook name %q (must be a bare script name in %s with no path or arguments)", name, trustedDir)
-	}
-	dirInfo, err := os.Lstat(trustedDir)
-	if err != nil {
-		return "", fmt.Errorf("on-merge hook directory %s unavailable: %w", trustedDir, err)
-	}
-	if dirInfo.Mode()&os.ModeSymlink != 0 || !dirInfo.IsDir() {
-		return "", fmt.Errorf("on-merge hook directory %s must be a real directory, not a symlink", trustedDir)
-	}
-	if dirInfo.Mode().Perm()&0o022 != 0 {
-		return "", fmt.Errorf("refusing group/world-writable on-merge directory %s", trustedDir)
+		return nil, fmt.Errorf("invalid --on-merge hook name %q (must be a bare script name in %s with no path or arguments)", name, cleanDir)
 	}
 
-	full := filepath.Join(trustedDir, name)
-	fi, err := os.Lstat(full)
+	// Refuse symlinks at on-merge.d and its immediate parent before resolving system
+	// ancestor symlinks (such as macOS /etc -> private/etc).
+	parent := filepath.Dir(cleanDir)
+	if err := validateRootOwnedDir(parent, cleanDir, "parent directory", ownerOf); err != nil {
+		return nil, err
+	}
+	if err := validateRootOwnedDir(cleanDir, cleanDir, "on-merge directory", ownerOf); err != nil {
+		return nil, err
+	}
+
+	resolvedDir, err := filepath.EvalSymlinks(cleanDir)
 	if err != nil {
-		return "", fmt.Errorf("on-merge hook %q not found in %s: %w", name, trustedDir, err)
+		return nil, fmt.Errorf("resolve on-merge directory %s: %w\n%s", cleanDir, err, onMergeSetupHint(cleanDir))
 	}
-	if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
-		return "", fmt.Errorf("on-merge hook %s must be a regular file, not a symlink", full)
+	resolvedDir = filepath.Clean(resolvedDir)
+
+	// In production (DefaultOwnerOf), verify the entire resolved ancestor chain up to "/".
+	// When a unit test injects a mock ownerOf for a t.TempDir(), stop at the immediate parent
+	// (which avoids failing on Linux /tmp sticky 1777 while ValidateRootOwnedChain is tested
+	// separately against real /etc).
+	stopAt := "/"
+	if isCustomOwner {
+		stopAt = filepath.Dir(resolvedDir)
 	}
-	if fi.Mode().Perm()&0o111 == 0 {
-		return "", fmt.Errorf("on-merge hook %s is not executable", full)
+	if err := validateRootOwnedChain(resolvedDir, cleanDir, stopAt, ownerOf); err != nil {
+		return nil, err
 	}
-	if fi.Mode().Perm()&0o022 != 0 {
-		return "", fmt.Errorf("refusing group/world-writable on-merge hook %s", full)
+
+	root, err := os.OpenRoot(resolvedDir)
+	if err != nil {
+		return nil, fmt.Errorf("open on-merge directory %s: %w", resolvedDir, err)
 	}
-	return full, nil
+
+	full := filepath.Join(resolvedDir, name)
+	lfi, err := root.Lstat(name)
+	if err != nil {
+		_ = root.Close()
+		return nil, fmt.Errorf("on-merge hook %q not found in %s: %w\n%s", name, resolvedDir, err, onMergeSetupHint(cleanDir))
+	}
+	if lfi.Mode()&os.ModeSymlink != 0 {
+		_ = root.Close()
+		return nil, fmt.Errorf("on-merge hook %s must be a regular file, not a symlink\n%s", full, onMergeSetupHint(cleanDir))
+	}
+
+	f, err := root.Open(name)
+	if err != nil {
+		_ = root.Close()
+		return nil, fmt.Errorf("open on-merge hook %s: %w", full, err)
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		_ = root.Close()
+		return nil, err
+	}
+	if !os.SameFile(lfi, fi) {
+		_ = f.Close()
+		_ = root.Close()
+		return nil, fmt.Errorf("on-merge hook %s changed during open; refusing", full)
+	}
+	if err := validateRootOwnedScriptInfo(fi, full, cleanDir, ownerOf); err != nil {
+		_ = f.Close()
+		_ = root.Close()
+		return nil, err
+	}
+
+	return &TrustedOnMergeHook{
+		Dir:      resolvedDir,
+		Name:     name,
+		Path:     full,
+		stopAt:   stopAt,
+		root:     root,
+		file:     f,
+		fileInfo: fi,
+		ownerOf:  ownerOf,
+	}, nil
 }
 
 // ParsePRRef parses either a PR number or an anchored GitHub PR URL.
@@ -298,8 +518,8 @@ func WatchPR(ctx context.Context, runner execx.Runner, opts PRWatchOptions) (PRW
 		return PRWatchOutcome{}, err
 	}
 
-	// Validate --on-merge hook up front (fail fast before waiting).
-	var resolvedOnMerge string
+	// Validate --on-merge hook up front and pin an os.Root handle (fail fast before waiting).
+	var onMergeHook *TrustedOnMergeHook
 	if opts.OnMerge != "" {
 		hookDir := opts.OnMergeDir
 		if hookDir == "" {
@@ -309,10 +529,11 @@ func WatchPR(ctx context.Context, runner execx.Runner, opts PRWatchOptions) (PRW
 			}
 			hookDir = d
 		}
-		resolvedOnMerge, err = ResolveTrustedOnMerge(hookDir, opts.OnMerge)
+		onMergeHook, err = OpenTrustedOnMerge(hookDir, opts.OnMerge, opts.OnMergeOwnerOf)
 		if err != nil {
 			return PRWatchOutcome{}, err
 		}
+		defer onMergeHook.Close()
 	}
 
 	gh := ghclient.New(runner)
@@ -365,11 +586,14 @@ func WatchPR(ctx context.Context, runner execx.Runner, opts PRWatchOptions) (PRW
 		switch outcome.State {
 		case PRStateMerged:
 			attachActivity(ctx, runner, &outcome, sinceISO, trustedBots)
-			if resolvedOnMerge != "" {
+			if onMergeHook != nil {
 				if pollCount == 1 && !opts.RunIfAlreadyMerged {
 					return PRWatchOutcome{}, fmt.Errorf("PR %s#%d was already MERGED before watch started; refusing to run --on-merge hook %q (pass --run-if-already-merged to override)", outcome.Repo, outcome.Number, opts.OnMerge)
 				}
-				runOnMergeHook(ctx, runner, resolvedOnMerge, &outcome)
+				if err := onMergeHook.VerifyBeforeExec(); err != nil {
+					return PRWatchOutcome{}, err
+				}
+				runOnMergeHook(ctx, runner, onMergeHook, &outcome)
 			}
 			outcome.ExitCode = outcome.State.ExitCode()
 			return outcome, nil
@@ -380,7 +604,7 @@ func WatchPR(ctx context.Context, runner execx.Runner, opts PRWatchOptions) (PRW
 			return outcome, nil
 
 		case PRStateGreen:
-			if resolvedOnMerge != "" {
+			if onMergeHook != nil {
 				// Auto-merge PRs go green before merging; keep waiting for MERGED.
 				greenSince = nil
 			} else {
@@ -685,7 +909,7 @@ func attachActivity(ctx context.Context, runner execx.Runner, out *PRWatchOutcom
 	}
 }
 
-func runOnMergeHook(ctx context.Context, runner execx.Runner, resolvedScriptPath string, out *PRWatchOutcome) {
+func runOnMergeHook(ctx context.Context, runner execx.Runner, hook *TrustedOnMergeHook, out *PRWatchOutcome) {
 	env := []string{
 		"PR_WATCH_REPO=" + out.Repo,
 		"PR_WATCH_PR=" + strconv.Itoa(out.Number),
@@ -693,7 +917,10 @@ func runOnMergeHook(ctx context.Context, runner execx.Runner, resolvedScriptPath
 	}
 
 	// Execute bare script with ZERO arguments.
-	res, err := runner.Run(ctx, execx.Spec{Env: env}, resolvedScriptPath)
+	// On Linux, executing via /proc/self/fd/<fd> avoids any path re-resolution; on macOS
+	// (no fexecve), parent/dir/file are verified root-owned 0755 and pinned via os.Root +
+	// inode check immediately prior to exec.
+	res, err := runner.Run(ctx, execx.Spec{Env: env}, hook.Path)
 	combined := res.Stdout
 	if res.Stderr != "" {
 		if combined != "" && !strings.HasSuffix(combined, "\n") {

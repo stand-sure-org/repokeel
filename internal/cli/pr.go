@@ -122,7 +122,7 @@ Exit codes for pr watch:
 	watchCmd.Flags().DurationVar(&pollInterval, "poll", 30*time.Second, "Polling fallback interval")
 	watchCmd.Flags().DurationVar(&greenHold, "green-hold", 15*time.Second, "Continuous green hold before reporting GREEN")
 	watchCmd.Flags().BoolVar(&once, "once", false, "Check PR state once and exit immediately (never runs --on-merge)")
-	watchCmd.Flags().StringVar(&onMerge, "on-merge", "", "Bare script name in ~/.config/repokeel/on-merge.d/ to run (no args) when PR merges")
+	watchCmd.Flags().StringVar(&onMerge, "on-merge", "", "Bare root-owned script name in /etc/repokeel/on-merge.d/ to run (no args) when PR merges")
 	watchCmd.Flags().BoolVar(&runIfAlreadyMerged, "run-if-already-merged", false, "Allow --on-merge even if PR was already MERGED before watch started")
 	watchCmd.Flags().StringSliceVar(&trustedBots, "trusted-bots", workflow.DefaultTrustedBots, "Bot logins trusted for ## Verdict extraction (requires type=Bot and matching app slug)")
 	watchCmd.Flags().BoolVar(&noEvents, "no-events", false, "Disable `gh event listen` trigger and use polling only")
