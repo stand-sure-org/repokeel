@@ -21,6 +21,10 @@ func TestAPIValidationAndDashDashTerminator(t *testing.T) {
 	// Path traversal and flag injection MUST be rejected before invoking gh
 	for _, tc := range [][2]string{
 		{"../other", "demo"},
+		{".org", "demo"},
+		{"acme-org", "."},
+		{"acme-org", ".."},
+		{"acme-org", "..github"},
 		{"acme-org", "../other/repo"},
 		{"-F", "demo"},
 		{"acme-org", "demo?foo=bar"},
@@ -37,15 +41,20 @@ func TestAPIValidationAndDashDashTerminator(t *testing.T) {
 		t.Fatalf("expected 0 gh calls for invalid inputs, got %d", len(fake.SnapshotCalls()))
 	}
 
+	// Special org-level dot-repos like ".github" MUST be allowed
+	if _, err := c.GetRepo(ctx, "example-org", ".github"); err != nil {
+		t.Fatalf("valid GetRepo(.github) failed: %v", err)
+	}
+
 	// Valid call MUST place "--" immediately before endpoint
 	if _, err := c.GetRepo(ctx, "example-org", "demo"); err != nil {
 		t.Fatalf("valid GetRepo failed: %v", err)
 	}
 	calls := fake.SnapshotCalls()
-	if len(calls) != 1 {
-		t.Fatalf("expected 1 call, got %d", len(calls))
+	if len(calls) != 2 {
+		t.Fatalf("expected 2 calls, got %d", len(calls))
 	}
-	args := calls[0].Args
+	args := calls[1].Args
 	if len(args) < 2 || args[len(args)-2] != "--" || args[len(args)-1] != "repos/example-org/demo" {
 		t.Fatalf("expected '-- repos/example-org/demo' at end of gh args, got: %s", strings.Join(args, " "))
 	}

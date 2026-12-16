@@ -7,13 +7,23 @@ import (
 )
 
 var (
-	validIdentRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`)
-	validSHARE   = regexp.MustCompile(`^[0-9a-fA-F]{7,64}$`)
+	validOrgRE  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`)
+	validRepoRE = regexp.MustCompile(`^[A-Za-z0-9.][A-Za-z0-9._-]{0,99}$`)
+	validSHARE  = regexp.MustCompile(`^[0-9a-fA-F]{7,64}$`)
 )
 
 // ValidateIdent ensures a GitHub org or repo name cannot traverse API paths or inject flags.
+// GitHub repository names may start with a single leading dot (e.g. ".github"), while
+// ".", "..", any ".." sequence, leading "-", and path/query separators are rejected.
 func ValidateIdent(kind, value string) error {
-	if value == "" || value == "." || value == ".." || !validIdentRE.MatchString(value) {
+	if value == "" || value == "." || value == ".." || strings.Contains(value, "..") {
+		return fmt.Errorf("invalid GitHub %s %q", kind, value)
+	}
+	re := validOrgRE
+	if kind == "repo" {
+		re = validRepoRE
+	}
+	if !re.MatchString(value) {
 		return fmt.Errorf("invalid GitHub %s %q", kind, value)
 	}
 	return nil

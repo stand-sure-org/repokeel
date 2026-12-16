@@ -108,4 +108,11 @@ func TestGitClientWorktreeAndBranches(t *testing.T) {
 	if !sawZZZ {
 		t.Fatalf("LocalBranches dropped last branch with no upstream: %+v", branches)
 	}
+
+	// Stale origin/HEAD pointing to a deleted branch MUST fall back to existing main
+	runGit(t, repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/deleted-old-default")
+	def, err = g.DefaultBranch(ctx, repo, "origin")
+	if err != nil || def != "main" {
+		t.Fatalf("DefaultBranch with stale origin/HEAD = (%q, %v), want (main, nil)", def, err)
+	}
 }
