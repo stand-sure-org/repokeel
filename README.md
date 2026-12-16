@@ -124,6 +124,16 @@ init:
 
 Organization resolution priority: `--org` flag → `REPOKEEL_ORG` env var → `org` in `config.yaml`.
 
+### Setting Up `pr watch --on-merge` Hooks (Human `sudo` Step)
+
+To prevent unprivileged processes or AI agents from planting post-merge hooks, `repokeel pr watch --on-merge <name>` only executes bare script names installed under `/etc/repokeel/on-merge.d/` with **root ownership (`uid 0`)** and non-group/world-writable permissions across the directory chain:
+
+```sh
+# macOS (group: wheel) — on Linux, use `-g root`
+sudo install -d -o root -g wheel -m 755 /etc/repokeel /etc/repokeel/on-merge.d
+sudo install -o root -g wheel -m 755 ./my-post-merge-script /etc/repokeel/on-merge.d/
+```
+
 ---
 
 ## Embedded Global Git Hooks

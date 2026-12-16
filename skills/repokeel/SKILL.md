@@ -28,7 +28,7 @@ Single-binary Go CLI for GitHub repository governance, security posture, central
 - `repokeel branches [path] [--json]` — Inspect local branches (age, ahead/behind, merged state, upstream).
 - `repokeel dirty [root...] [--depth 2] [--all] [--include-ignored] [--json]` — Scan workspaces concurrently for uncommitted changes, stashes, unpushed commits, or detached HEAD.
 - `repokeel ignore [path...] [--unset]` — Mark/unmark local repos ignored by `dirty` (`git config --local repokeel.ignore true`).
-- `repokeel pr watch <pr-number|pr-url> [--repo owner/repo] [--timeout 60m] [--once] [--on-merge <script>] [--json]` — Wait quietly for one decisive PR outcome (`GREEN` after 15s hold, `FAILED`, `CHANGES_REQUESTED`, `MERGED`, `CLOSED`, `CONFLICT`, `TIMEOUT`). `--on-merge` only executes bare executable script names inside `~/.config/repokeel/on-merge.d/` with zero arguments.
+- `repokeel pr watch <pr-number|pr-url> [--repo owner/repo] [--timeout 60m] [--once] [--on-merge <script>] [--json]` — Wait quietly for one decisive PR outcome (`GREEN` after 15s hold, `FAILED`, `CHANGES_REQUESTED`, `MERGED`, `CLOSED`, `CONFLICT`, `TIMEOUT`). `--on-merge` only executes bare, root-owned executable script names inside `/etc/repokeel/on-merge.d/` (installed by a human via `sudo install`) with zero arguments.
 - `repokeel pr list [--repo owner/repo] [--json]` — List open PRs.
 
 ## Security Rules for Agents

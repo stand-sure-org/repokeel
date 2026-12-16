@@ -178,9 +178,14 @@ func TestPRWatchUntrustedCommentCannotInjectVerdict(t *testing.T) {
 }
 
 func TestResolveTrustedOnMerge(t *testing.T) {
-	dir := t.TempDir()
+	base := t.TempDir()
+	parentDir := filepath.Join(base, "repokeel")
+	dir := filepath.Join(parentDir, "on-merge.d")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	good := filepath.Join(dir, "reload-service")
-	if err := os.WriteFile(good, []byte("#!/bin/sh\necho ok\n"), 0o700); err != nil {
+	if err := os.WriteFile(good, []byte("#!/bin/sh\necho ok\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	writable := filepath.Join(dir, "world-writable")
@@ -189,7 +194,7 @@ func TestResolveTrustedOnMerge(t *testing.T) {
 	}
 	_ = os.Chmod(writable, 0o777)
 	nonExec := filepath.Join(dir, "not-exec")
-	if err := os.WriteFile(nonExec, []byte("#!/bin/sh\n"), 0o600); err != nil {
+	if err := os.WriteFile(nonExec, []byte("#!/bin/sh\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	sym := filepath.Join(dir, "sym-hook")
@@ -197,10 +202,82 @@ func TestResolveTrustedOnMerge(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if resolved, err := workflow.ResolveTrustedOnMerge(dir, "reload-service"); err != nil || resolved != good {
-		t.Fatalf("expected valid hook %q, got (%q, %v)", good, resolved, err)
+	resolvedGood, err := filepath.EvalSymlinks(good)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parentInfo, err := os.Lstat(parentDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dirInfo, err := os.Lstat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	goodInfo, err := os.Lstat(good)
+	if err != nil {
+		t.Fatal(err)
 	}
 
+	allRoot := func(os.FileInfo) (uint32, bool) { return 0, true }
+
+	// 1. All root-owned (parent, on-merge.d, script) -> allowed, returns resolved real path
+	hook, err := workflow.OpenTrustedOnMerge(dir, "reload-service", allRoot)
+	if err != nil {
+		t.Fatalf("expected valid root-owned hook, got err=%v", err)
+	}
+	defer hook.Close()
+	if hook.Path != resolvedGood {
+		t.Fatalf("expected resolved hook path %q, got %q", resolvedGood, hook.Path)
+	}
+	if err := hook.VerifyBeforeExec(); err != nil {
+		t.Fatalf("VerifyBeforeExec failed on valid hook: %v", err)
+	}
+
+	// 2. Ownership refusals: user-owned parent, user-owned dir, user-owned script each refused with sudo hint
+	ownerCases := []struct {
+		name   string
+		nonUID os.FileInfo
+	}{
+		{"user-owned parent", parentInfo},
+		{"user-owned on-merge.d", dirInfo},
+		{"user-owned script", goodInfo},
+	}
+	for _, tc := range ownerCases {
+		t.Run(tc.name, func(t *testing.T) {
+			lookup := func(fi os.FileInfo) (uint32, bool) {
+				if os.SameFile(fi, tc.nonUID) {
+					return 501, true
+				}
+				return 0, true
+			}
+			_, err := workflow.OpenTrustedOnMerge(dir, "reload-service", lookup)
+			if err == nil {
+				t.Fatalf("%s should have been refused", tc.name)
+			}
+			if !strings.Contains(err.Error(), "root ownership required") || !strings.Contains(err.Error(), "sudo install") {
+				t.Fatalf("%s error missing root ownership / sudo guidance: %v", tc.name, err)
+			}
+		})
+	}
+
+	// 3. Symlink parent or symlink on-merge.d refused
+	symDir := filepath.Join(parentDir, "sym-on-merge.d")
+	if err := os.Symlink(dir, symDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workflow.OpenTrustedOnMerge(symDir, "reload-service", allRoot); err == nil {
+		t.Errorf("symlink on-merge.d should have been refused")
+	}
+	symParent := filepath.Join(base, "sym-parent")
+	if err := os.Symlink(parentDir, symParent); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workflow.OpenTrustedOnMerge(filepath.Join(symParent, "on-merge.d"), "reload-service", allRoot); err == nil {
+		t.Errorf("symlink parent directory should have been refused")
+	}
+
+	// 4. Bad script names, permissions, symlinks, missing files refused even when root-owned
 	for _, bad := range []string{
 		"",
 		"../reload-service",
@@ -212,8 +289,27 @@ func TestResolveTrustedOnMerge(t *testing.T) {
 		"sym-hook",
 		"missing",
 	} {
-		if _, err := workflow.ResolveTrustedOnMerge(dir, bad); err == nil {
-			t.Errorf("ResolveTrustedOnMerge(%q) should have failed", bad)
+		if _, err := workflow.OpenTrustedOnMerge(dir, bad, allRoot); err == nil {
+			t.Errorf("OpenTrustedOnMerge(%q) should have failed", bad)
 		}
+	}
+}
+
+func TestRealEtcRootOwnedChain(t *testing.T) {
+	// Verify DefaultOnMergeDir points under /etc and that resolving /etc
+	// (which is /etc -> private/etc on macOS) produces a valid root-owned ancestor chain up to "/".
+	defDir, err := workflow.DefaultOnMergeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if defDir != "/etc/repokeel/on-merge.d" {
+		t.Fatalf("DefaultOnMergeDir() = %q, want /etc/repokeel/on-merge.d", defDir)
+	}
+	resolvedEtc, err := filepath.EvalSymlinks("/etc")
+	if err != nil {
+		t.Fatalf("EvalSymlinks(/etc) failed: %v", err)
+	}
+	if err := workflow.ValidateRootOwnedChain(resolvedEtc, nil); err != nil {
+		t.Fatalf("ValidateRootOwnedChain(%q) failed on real OS /etc chain: %v", resolvedEtc, err)
 	}
 }
