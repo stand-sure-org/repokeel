@@ -163,7 +163,14 @@ func (c *Client) DefaultBranch(ctx context.Context, dir, remote string) (string,
 	if res, err := c.run(ctx, dir, "symbolic-ref", "--quiet", prefix+"HEAD"); err == nil {
 		ref := strings.TrimSpace(res.Stdout)
 		if strings.HasPrefix(ref, prefix) {
-			return strings.TrimPrefix(ref, prefix), nil
+			cand := strings.TrimPrefix(ref, prefix)
+			// Verify the symref target actually exists; a stale origin/HEAD can point to a deleted branch.
+			if _, err := c.run(ctx, dir, "show-ref", "--verify", "--quiet", prefix+cand); err == nil {
+				return cand, nil
+			}
+			if _, err := c.run(ctx, dir, "show-ref", "--verify", "--quiet", "refs/heads/"+cand); err == nil {
+				return cand, nil
+			}
 		}
 	}
 	for _, cand := range []string{"main", "master", "trunk"} {
