@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"path"
 	"sort"
 	"strings"
 
@@ -35,6 +36,12 @@ func newAuditCmd(gf *GlobalFlags) *cobra.Command {
 				return output.WithCode(output.ExitUsage, err)
 			}
 
+			wp := gf.Config.Audit.WorkflowPolicy
+			policy, err := audit.NewWorkflowPolicy(wp.ReusableWorkflowOwners, wp.RestrictedActions, wp.ExemptRepos)
+			if err != nil {
+				return output.WithCode(output.ExitUsage, err)
+			}
+
 			auditor := audit.NewAuditor(ghclient.New(nil))
 			reports, err := auditor.AuditRepos(cmd.Context(), audit.Options{
 				Org:             resolvedOrg,
@@ -42,6 +49,7 @@ func newAuditCmd(gf *GlobalFlags) *cobra.Command {
 				IncludeArchived: includeArchived,
 				Concurrency:     concurrency,
 				Matcher:         matcher,
+				Workflows:       policy,
 			}, args)
 			if err != nil {
 				return err
@@ -58,15 +66,22 @@ func newAuditCmd(gf *GlobalFlags) *cobra.Command {
 						rows = append(rows, []string{r.Repo, "ERROR", "ERROR", "ERROR", "ERROR: " + r.Error})
 						continue
 					}
-					rows = append(rows, []string{
+					row := []string{
 						r.Repo,
 						formatSettingsDrift(r.SettingsDrift),
 						formatSecurityPosture(r.Security),
 						r.RulesetStatus,
 						formatChecksDrift(r),
-					})
+					}
+					if policy != nil {
+						row = append(row, formatWorkflows(r))
+					}
+					rows = append(rows, row)
 				}
 				headers := []string{"Repo", "Settings", "Security", "Rulesets", "Checks"}
+				if policy != nil {
+					headers = append(headers, "Workflows")
+				}
 				if err := output.WriteMarkdownTable(cmd.OutOrStdout(), headers, rows); err != nil {
 					return err
 				}
@@ -125,6 +140,28 @@ func formatSecurityPosture(s audit.SecurityPosture) string {
 		return "ok"
 	}
 	return "disabled: " + strings.Join(missing, ", ")
+}
+
+func formatWorkflows(r audit.RepoAuditReport) string {
+	if r.WorkflowScanError != "" {
+		return "SCAN FAILED: " + r.WorkflowScanError
+	}
+	if len(r.WorkflowFindings) == 0 {
+		return "ok"
+	}
+	parts := make([]string, 0, len(r.WorkflowFindings))
+	for _, f := range r.WorkflowFindings {
+		name := path.Base(f.Path)
+		switch f.Kind {
+		case audit.FindingDirectAction:
+			parts = append(parts, fmt.Sprintf("DIRECT ACTION: %s: %s", name, f.Uses))
+		case audit.FindingReusableOwner:
+			parts = append(parts, fmt.Sprintf("OWNER NOT ALLOWED: %s: %s", name, f.Uses))
+		default:
+			parts = append(parts, fmt.Sprintf("UNSCANNED: %s: %s", name, f.Detail))
+		}
+	}
+	return strings.Join(parts, "; ")
 }
 
 func formatChecksDrift(r audit.RepoAuditReport) string {

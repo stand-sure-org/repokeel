@@ -67,6 +67,8 @@ type RepoAuditReport struct {
 	NoCIObserved      bool                    `json:"no_ci_observed"`
 	MissingChecks     []string                `json:"missing_checks,omitempty"`
 	UnrequiredChecks  []string                `json:"unrequired_checks,omitempty"`
+	WorkflowFindings  []WorkflowFinding       `json:"workflow_findings,omitempty"`
+	WorkflowScanError string                  `json:"workflow_scan_error,omitempty"`
 	HasDrift          bool                    `json:"has_drift"`
 	Error             string                  `json:"error,omitempty"`
 }
@@ -78,6 +80,8 @@ type Options struct {
 	IncludeArchived bool
 	Concurrency     int
 	Matcher         *CheckMatcher
+	// Workflows enables the workflow policy check; nil skips it without any API calls.
+	Workflows *WorkflowPolicy
 }
 
 // Auditor orchestrates GitHub governance and security audits.
@@ -265,10 +269,21 @@ func (a *Auditor) auditOne(ctx context.Context, opts Options, baseline orgBaseli
 	rep.NoCIObserved = len(observed) == 0
 	rep.MissingChecks, rep.UnrequiredChecks = DiffChecks(requiredChecks, observed, opts.Matcher)
 
+	// 5. Workflow policy. An incomplete scan counts as drift so it cannot pass as clean.
+	if opts.Workflows != nil {
+		findings, err := a.auditWorkflows(ctx, opts.Workflows, opts.Org, repo.Name)
+		rep.WorkflowFindings = findings
+		if err != nil {
+			rep.WorkflowScanError = err.Error()
+		}
+	}
+
 	rep.HasDrift = len(rep.SettingsDrift) > 0 ||
 		rep.Security.HasDrift() ||
 		len(rep.MissingChecks) > 0 ||
 		len(rep.UnrequiredChecks) > 0 ||
+		len(rep.WorkflowFindings) > 0 ||
+		rep.WorkflowScanError != "" ||
 		strings.HasPrefix(rep.RulesetStatus, "baseline-only")
 
 	return rep

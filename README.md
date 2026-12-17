@@ -13,7 +13,7 @@
 
 | Area | Commands | What it does |
 | --- | --- | --- |
-| **GitHub Governance & Security** | `audit`, `fix` | Audits repo settings, Secret Scanning, Push Protection, Dependabot, org/repo rulesets, and required CI checks across an org. `fix` remediates one repo at a time (dry-run by default; `--apply` required). |
+| **GitHub Governance & Security** | `audit`, `fix` | Audits repo settings, Secret Scanning, Push Protection, Dependabot, org/repo rulesets, required CI checks, and (optionally) workflow policy across an org. `fix` remediates one repo at a time (dry-run by default; `--apply` required). |
 | **Global & Local Git Hooks** | `hooks doctor`, `hooks diff`, `hooks install-repo`, `hooks install-global` | Verifies and distributes modular global Git hooks (`~/.config/git/hooks`) that chain cleanly to per-repo `pre-commit` hooks across worktrees. `install-global` refuses AI agents and non-TTY callers (exit `6`). |
 | **Repository Bootstrapping** | `init` | Scaffolds self-contained GitHub Actions CI (`go`, `python`, `node`, `dotnet`, `generic`), `.gitignore`, optional remote creation & security verification, and local hook installation (dry-run by default). |
 | **Daily Git & PR Workflows** | `cleanup`, `branches`, `dirty`, `ignore`, `pr watch`, `pr list` | Safely returns to default branch & prunes merged branches (worktree-aware), inspects local branch age/sync, scans workspaces concurrently for dirty/stashed/unpushed repos, and waits quietly for decisive PR outcomes with prompt-injection sanitization. |
@@ -104,6 +104,17 @@ audit:
   standard_checks:
     - "^CI / test$"
     - "^Secrets Detection \\(Gitleaks\\)$"
+  # Optional workflow policy; unset means workflow files are never read
+  workflow_policy:
+    # Only these owners' reusable workflows may be called (include your own org)
+    reusable_workflow_owners:
+      - your-org
+    # Actions that must go through a reusable workflow instead of being run directly
+    restricted_actions:
+      - "vendor/deploy-action"
+    # Repos that may run restricted actions directly, such as the one hosting the reusable workflow
+    exempt_repos:
+      - "your-org/ci"
 
 hooks:
   # Additional entries required in your global gitignore by `hooks doctor`
@@ -121,6 +132,8 @@ init:
   reusable_workflows:
     go: "your-org/ci/.github/workflows/go.yml@<40-char-commit-sha>"
 ```
+
+The workflow policy reads `.github/workflows/*.yml` and `*.yaml` on each repo's default branch. Matches appear in a `Workflows` column and as `workflow_findings` in JSON, and count as drift. So do files that can't be parsed and scans that fail. It can't tell whether a workflow is disabled in GitHub, so disabled ones are reported too, and it doesn't look inside composite actions.
 
 Organization resolution priority: `--org` flag → `REPOKEEL_ORG` env var → `org` in `config.yaml`.
 

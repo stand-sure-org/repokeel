@@ -23,8 +23,20 @@ type Config struct {
 
 // AuditConfig holds optional org-audit defaults.
 type AuditConfig struct {
-	StandardChecks []string `yaml:"standard_checks" json:"standard_checks,omitempty"`
-	SkipRepos      []string `yaml:"skip_repos" json:"skip_repos,omitempty"`
+	StandardChecks []string             `yaml:"standard_checks" json:"standard_checks,omitempty"`
+	SkipRepos      []string             `yaml:"skip_repos" json:"skip_repos,omitempty"`
+	WorkflowPolicy WorkflowPolicyConfig `yaml:"workflow_policy" json:"workflow_policy,omitempty"`
+}
+
+// WorkflowPolicyConfig restricts what audited repos' GitHub Actions workflows may
+// reference. The check is off unless an owner or an action is listed.
+type WorkflowPolicyConfig struct {
+	// ReusableWorkflowOwners lists the owners whose reusable workflows may be called.
+	ReusableWorkflowOwners []string `yaml:"reusable_workflow_owners" json:"reusable_workflow_owners,omitempty"`
+	// RestrictedActions lists owner/repo actions that steps must not run directly.
+	RestrictedActions []string `yaml:"restricted_actions" json:"restricted_actions,omitempty"`
+	// ExemptRepos lists owner/repo repositories that may run restricted actions directly.
+	ExemptRepos []string `yaml:"exempt_repos" json:"exempt_repos,omitempty"`
 }
 
 // HooksConfig holds optional global hook verification defaults.
