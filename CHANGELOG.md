@@ -5,6 +5,11 @@ All notable changes to `repokeel` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **`audit` workflow policy**: Optional `audit.workflow_policy` config that reports workflow steps running a restricted action directly and jobs calling reusable workflows from owners outside an allowlist. Off by default, with no extra API calls until configured.
+
 ## [0.1.1] - 2026-12-16
 
 ### Security

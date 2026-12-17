@@ -33,6 +33,10 @@ audit:
     - "^ci / test$"
   skip_repos:
     - demo-repo
+  workflow_policy:
+    reusable_workflow_owners: [acme-org]
+    restricted_actions: [vendor/deploy-action]
+    exempt_repos: [acme-org/ci]
 hooks:
   extra_gitignore:
     - ".secrets.local"
@@ -55,6 +59,10 @@ init:
 	}
 	if len(cfg.Audit.StandardChecks) != 1 || cfg.Audit.StandardChecks[0] != "^ci / test$" {
 		t.Errorf("unexpected StandardChecks: %+v", cfg.Audit.StandardChecks)
+	}
+	wp := cfg.Audit.WorkflowPolicy
+	if len(wp.ReusableWorkflowOwners) != 1 || len(wp.RestrictedActions) != 1 || len(wp.ExemptRepos) != 1 {
+		t.Errorf("unexpected WorkflowPolicy: %+v", wp)
 	}
 	if len(cfg.Hooks.ExtraGitignore) != 1 || cfg.Hooks.ExtraGitignore[0] != ".secrets.local" {
 		t.Errorf("unexpected ExtraGitignore: %+v", cfg.Hooks.ExtraGitignore)

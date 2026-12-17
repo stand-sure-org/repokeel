@@ -10,7 +10,7 @@ Single-binary Go CLI for GitHub repository governance, security posture, central
 ## Commands
 
 ### GitHub Governance & Security
-- `repokeel audit --org <org> [repo...] [--fail-on-drift] [--json]` — Read-only audit of repo settings, Secret Scanning, Push Protection, Dependabot, org/repo rulesets, and required CI checks.
+- `repokeel audit --org <org> [repo...] [--fail-on-drift] [--json]` — Read-only audit of repo settings, Secret Scanning, Push Protection, Dependabot, org/repo rulesets, required CI checks, and workflow policy (when `audit.workflow_policy` is configured).
 - `repokeel fix <repo> --org <org> [--settings] [--security] [--checks] [--prune-redundant-rulesets]` — Dry-run remediation plan for ONE repository.
 - `repokeel fix <repo> --org <org> --apply [...]` — Apply fixes for ONE repository. Bulk `--all` mutations are intentionally unsupported.
 
