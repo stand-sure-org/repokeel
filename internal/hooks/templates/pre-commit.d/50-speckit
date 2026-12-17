@@ -3,7 +3,9 @@
 
 Works against the real alfredoperez/speckit-companion .specify/companion.yml
 schema (blocking shell command hooks in both block and inline flow YAML) and
-checks specs/<feature>/{spec,plan,tasks}.md sync in Spec Kit repositories.
+checks {spec,plan,tasks}.md sync (any filename case) in Spec Kit repositories:
+  specs/<feature>/                                 blocks the commit
+  .specify/specs/<feature>/, .specify/features/<feature>/   warns only
 
 Opt-out per repo: git config --local hooks.speckit false
 """
@@ -24,6 +26,8 @@ SPECIFY_MARKERS = (
     SPECIFY_DIR / "memory",
     SPECIFY_DIR / "scripts",
 )
+BLOCKING_ROOT = Path("specs")
+FEATURE_ROOTS = (BLOCKING_ROOT, SPECIFY_DIR / "specs", SPECIFY_DIR / "features")
 REQUIRED_ARTIFACTS = ("spec.md", "plan.md", "tasks.md")
 SKIP_IDS = {"speckit", "50-speckit"}
 
@@ -145,44 +149,58 @@ def verify_companion_policy(errors: list[str]) -> None:
             )
 
 
-def verify_spec_sync(staged: list[str], errors: list[str]) -> None:
-    touched_spec_dirs: set[Path] = set()
+def feature_dir(path: Path) -> Path | None:
+    """Return the feature folder a staged file belongs to, or None."""
+    for root in FEATURE_ROOTS:
+        depth = len(root.parts)
+        if path.parts[:depth] == root.parts and len(path.parts) >= depth + 2:
+            return root / path.parts[depth]
+    return None
+
+
+def verify_spec_sync(
+    staged: list[str], errors: list[str], warnings: list[str]
+) -> None:
+    # Feature folder -> lowercase names of the files staged directly in it.
+    staged_names: dict[Path, set[str]] = {}
     for file_str in staged:
         p = Path(file_str)
-        if p.parts and p.parts[0] == "specs" and len(p.parts) >= 3:
-            touched_spec_dirs.add(Path(p.parts[0]) / p.parts[1])
+        spec_dir = feature_dir(p)
+        if spec_dir is None:
+            continue
+        names = staged_names.setdefault(spec_dir, set())
+        if p.parent == spec_dir:
+            names.add(p.name.lower())
 
-    staged_set = set(staged)
-    for spec_dir in sorted(touched_spec_dirs):
+    for spec_dir, names in sorted(staged_names.items()):
         if not spec_dir.is_dir():
             continue
-        present = [name for name in REQUIRED_ARTIFACTS if (spec_dir / name).exists()]
-        if not present:
-            continue
-
-        if (spec_dir / "tasks.md").exists():
-            missing = [
-                name for name in ("spec.md", "plan.md") if not (spec_dir / name).exists()
-            ]
-            if missing:
-                errors.append(
-                    f"{spec_dir}: tasks.md exists without {', '.join(missing)}."
-                )
-
-        staged_in_dir = {
-            name
-            for name in REQUIRED_ARTIFACTS
-            if (spec_dir / name).as_posix() in staged_set
+        # Artifact -> its name on disk, so SPEC.md and spec.md both count.
+        present = {
+            entry.name.lower(): entry.name
+            for entry in spec_dir.iterdir()
+            if entry.name.lower() in REQUIRED_ARTIFACTS
         }
-        if "spec.md" in staged_in_dir and (spec_dir / "plan.md").exists():
-            if "plan.md" not in staged_in_dir:
-                errors.append(
-                    f"{spec_dir}: spec.md is staged, but existing plan.md is not staged."
+        # Only the original specs/ layout blocks; .specify/ layouts warn.
+        findings = errors if spec_dir.parent == BLOCKING_ROOT else warnings
+
+        if "tasks.md" in present:
+            missing = [name for name in ("spec.md", "plan.md") if name not in present]
+            if missing:
+                findings.append(
+                    f"{spec_dir}: {present['tasks.md']} exists without {', '.join(missing)}."
                 )
-        if "plan.md" in staged_in_dir and (spec_dir / "tasks.md").exists():
-            if "tasks.md" not in staged_in_dir:
-                errors.append(
-                    f"{spec_dir}: plan.md is staged, but existing tasks.md is not staged."
+
+        for upstream, downstream in (("spec.md", "plan.md"), ("plan.md", "tasks.md")):
+            if (
+                upstream in names
+                and upstream in present
+                and downstream in present
+                and downstream not in names
+            ):
+                findings.append(
+                    f"{spec_dir}: {present[upstream]} is staged, "
+                    f"but existing {present[downstream]} is not staged."
                 )
 
 
@@ -199,8 +217,14 @@ def main() -> int:
             return 0
 
     errors: list[str] = []
+    warnings: list[str] = []
     verify_companion_policy(errors)
-    verify_spec_sync(staged, errors)
+    verify_spec_sync(staged, errors, warnings)
+
+    if warnings:
+        print("Spec Kit sync warning (not blocking):\n", file=sys.stderr)
+        for warning in warnings:
+            print(f"  - {warning}", file=sys.stderr)
 
     if errors:
         print("Pre-commit Spec Kit check failed:\n", file=sys.stderr)
