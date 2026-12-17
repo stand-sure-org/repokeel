@@ -34,6 +34,13 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+// skipRaceExitDelay stops race-enabled guard processes from sleeping for a
+// second each as they exit.
+func skipRaceExitDelay(t *testing.T) {
+	t.Helper()
+	t.Setenv("GORACE", "atexit_sleep_ms=0")
+}
+
 func recommended(t *testing.T, command string, roots ...string) specguard.Settings {
 	t.Helper()
 	s, err := specguard.RecommendedSettings(command, roots...)
@@ -53,6 +60,7 @@ func writeSettings(t *testing.T, s specguard.Settings) string {
 }
 
 func TestSelfTest(t *testing.T) {
+	skipRaceExitDelay(t)
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -90,6 +98,7 @@ func TestSelfTest(t *testing.T) {
 }
 
 func TestSelfTestReportsIgnoredHooks(t *testing.T) {
+	skipRaceExitDelay(t)
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
