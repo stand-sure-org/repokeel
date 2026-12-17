@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - **`audit` workflow policy**: Optional `audit.workflow_policy` config that reports workflow steps running a restricted action directly and jobs calling reusable workflows from owners outside an allowlist. Off by default, with no extra API calls until configured.
 
+### Fixed
+- **`50-speckit` feature layouts**: The spec/plan/tasks sync check now also covers `.specify/specs/` and `.specify/features/` (as warnings) and accepts either filename case. Previously it only checked lowercase names under `specs/`.
+
 ## [0.1.1] - 2026-12-16
 
 ### Security
