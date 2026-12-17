@@ -161,7 +161,7 @@ sudo install -o root -g wheel -m 755 ./my-post-merge-script /etc/repokeel/on-mer
 - `pre-commit.d/40-large-files` — blocks accidental large binary blobs
 - `pre-commit.d/42-blast-radius` — warns/blocks oversized commits
 - `pre-commit.d/45-case-collisions` — catches case-insensitive filename collisions across macOS/Windows/Linux
-- `pre-commit.d/50-speckit` — optional Spec Kit artifact sync & safe-config guard (no-op outside Spec Kit repos)
+- `pre-commit.d/50-speckit` — optional Spec Kit artifact sync & safe-config guard (no-op outside Spec Kit repos); out-of-sync features block under `specs/` and only warn under `.specify/specs/` and `.specify/features/`
 - `pre-commit.d/60-ci-and-test-audit` — warns on CI/guardrail edits and newly skipped tests
 - `pre-push.d/10-no-force-push-default` — prevents force-pushing or deleting the default branch
 
