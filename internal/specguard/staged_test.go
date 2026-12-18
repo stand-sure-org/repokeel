@@ -18,6 +18,14 @@ func gitRepo(t *testing.T) (dir string, git func(args ...string) string) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
+	// A hook exports these; if the tests ever run inside one, they must not
+	// write into the real commit's index.
+	for _, k := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_PREFIX"} {
+		t.Setenv(k, "")
+		if err := os.Unsetenv(k); err != nil {
+			t.Fatal(err)
+		}
+	}
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("GIT_AUTHOR_NAME", "t")
@@ -128,6 +136,22 @@ func TestCheckStagedDeletionAndRename(t *testing.T) {
 	git("rm", "-q", constitutionPath)
 	if rep := checkStaged(t, dir); !mentions(rep.Findings, constitutionPath) {
 		t.Fatalf("deleted constitution was missed: %+v", rep)
+	}
+}
+
+func TestCheckStagedMoveIntoGuardedFolderIsAnAddition(t *testing.T) {
+	dir, git := gitRepo(t)
+	writeFile(t, dir, "notes.md", constitution)
+	git("add", "-A")
+	git("commit", "-q", "-m", "init")
+	if err := os.MkdirAll(filepath.Join(dir, ".specify", "memory"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git("mv", "notes.md", constitutionPath)
+	writeFile(t, dir, constitutionPath, reworded)
+	git("add", "-A")
+	if rep := checkStaged(t, dir); len(rep.Findings) != 0 {
+		t.Fatalf("a new constitution has no earlier text to change: %+v", rep)
 	}
 }
 

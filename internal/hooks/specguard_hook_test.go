@@ -151,3 +151,35 @@ func TestSpecGuardHookExplainsAMissingOrOldProgram(t *testing.T) {
 		})
 	}
 }
+
+// Agents commit from linked worktrees, where .git is a file and git points
+// the hook at the worktree's own git dir.
+func TestSpecGuardHookInALinkedWorktree(t *testing.T) {
+	bin := buildRepokeel(t)
+	t.Setenv("GORACE", "atexit_sleep_ms=0")
+	_, run := guardRepo(t)
+	for _, kv := range [][2]string{{"hooks.specguard", "true"}, {"hooks.specguardCommand", bin}} {
+		if out, err := run(nil, "config", kv[0], kv[1]); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+	}
+	if out, err := run(nil, "stash", "-q"); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	wt := filepath.Join(t.TempDir(), "wt")
+	if out, err := run(nil, "worktree", "add", "-q", "-b", "agent", wt); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	p := filepath.Join(wt, ".specify", "memory", "constitution.md")
+	reworded := strings.Replace(guardConstitution, "never leave", "rarely leave", 1)
+	if err := os.WriteFile(p, []byte(reworded), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := run(nil, "-C", wt, "commit", "-a", "-m", "reword")
+	if err != nil {
+		t.Fatalf("the commit must go ahead: %v: %s", err, out)
+	}
+	if !strings.Contains(out, "need a human's review") || !strings.Contains(out, "constitution.md") {
+		t.Fatalf("want a warning naming the constitution, got:\n%s", out)
+	}
+}

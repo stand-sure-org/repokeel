@@ -75,6 +75,10 @@ func CheckStaged(ctx context.Context, dir string) (StagedReport, error) {
 				continue
 			}
 			c = change{status: 'D', oldPath: c.oldPath, path: c.oldPath}
+		} else if c.oldPath != c.path && classifyPath(c.oldPath) != kind {
+			// A file moved in from elsewhere brings no rules of this kind with
+			// it, so compare it as an addition.
+			c.status = 'A'
 		}
 
 		var before, after string
