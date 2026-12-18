@@ -85,6 +85,7 @@ func NewRootCmd() *cobra.Command {
 		newDirtyCmd(flags),
 		newIgnoreCmd(flags),
 		newPRCmd(flags),
+		newSpecGuardCmd(flags),
 	)
 
 	return root

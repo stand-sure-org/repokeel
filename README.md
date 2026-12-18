@@ -167,6 +167,30 @@ sudo install -o root -g wheel -m 755 ./my-post-merge-script /etc/repokeel/on-mer
 
 ---
 
+## Spec Guard (Claude Code Hook)
+
+`repokeel spec-guard` is a Claude Code `PreToolUse` hook for `Write` and `Edit`. It uses no network and no model. It asks you before an agent:
+
+- changes, removes, moves or hides text in `.specify/memory/constitution.md`
+- changes or removes a witness (`W1`, `W2`, …) in a feature's `DECISION`, `SPEC`, `DESIGN`, `PLAN` or `tasks` file
+- marks work done in `PLAN.md` or `tasks.md` when that section has no code block showing a `$ command` and its output
+
+Features can live in `.specify/features/`, `.specify/specs/` or `specs/`, in either filename case. Additions to a constitution only warn. If the guard can't read a file it asks, and if it crashes or is missing Claude Code blocks the edit. It doesn't see edits made through shell commands, and it can't judge whether recorded output is genuine.
+
+```sh
+# Print hook entries for one repository; leave out --root to cover every repository
+repokeel spec-guard --print-settings --root /path/to/repo
+
+# Run the installed entries against sample edits
+repokeel spec-guard --self-test --settings /path/to/settings.json --root /path/to/repo
+```
+
+Merge the entries into a Claude Code settings file yourself. If your managed settings set `allowManagedHooksOnly`, Claude Code silently ignores hooks in project and user settings, so the entries must go in the managed file; the self-test reports this. In unattended runs, where nobody can answer, Claude Code denies an edit the guard asks about.
+
+Point the hook at a copy of `repokeel` that agents can't overwrite. To turn the guard off, remove the entries.
+
+---
+
 ## Exit Codes
 
 ### Standard subcommands (`audit`, `fix`, `hooks`, `init`, `cleanup`, `branches`, `dirty`, `ignore`, `pr list`)
