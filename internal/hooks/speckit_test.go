@@ -29,6 +29,8 @@ func runSpecKitHook(t *testing.T, files, staged []string) (int, string) {
 		"HOME=" + t.TempDir(),
 		"GIT_CONFIG_GLOBAL=" + os.DevNull,
 		"GIT_CONFIG_NOSYSTEM=1",
+		// Keep __pycache__ out of templates/: go:embed would bundle it.
+		"PYTHONDONTWRITEBYTECODE=1",
 	}
 	run := func(name string, args ...string) (string, error) {
 		cmd := exec.Command(name, args...)

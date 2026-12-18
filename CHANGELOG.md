@@ -11,8 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`audit` workflow policy**: Optional `audit.workflow_policy` config that reports workflow steps running a restricted action directly and jobs calling reusable workflows from owners outside an allowlist. Off by default, with no extra API calls until configured.
 - **`spec-guard`**: Claude Code hook that asks before an agent changes a constitution or witness, or marks work done without a recorded command and its output. Includes `--print-settings` and a `--self-test` that runs the installed hooks and reports managed settings that would make Claude Code ignore them.
 
+- **`spec-guard --staged` and `pre-commit.d/52-spec-guard`**: Commit-time check that applies the spec-guard rules to staged changes, so spec edits made through shell commands are caught too. Opt-in per repository (`hooks.specguard`), warn-only, skips merge commits, and explains a missing or outdated `repokeel`.
+
 ### Fixed
 - **`50-speckit` feature layouts**: The spec/plan/tasks sync check now also covers `.specify/specs/` and `.specify/features/` (as warnings) and accepts either filename case. Previously it only checked lowercase names under `specs/`.
+- **Template tests** no longer leave `__pycache__` in `internal/hooks/templates/`, where `go:embed` would bundle it into local builds.
 
 ## [0.1.1] - 2026-12-16
 

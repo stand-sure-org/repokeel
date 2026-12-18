@@ -59,3 +59,12 @@ func TestSpecGuardPrintSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestSpecGuardStagedNeverFailsTheCommit(t *testing.T) {
+	// Outside any repository the check can't run; it must still exit 0.
+	t.Setenv("GIT_CEILING_DIRECTORIES", os.TempDir())
+	t.Chdir(t.TempDir())
+	if _, err := runCLI("", "spec-guard", "--staged"); err != nil {
+		t.Fatalf("--staged returned %v, want success", err)
+	}
+}
