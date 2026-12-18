@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Global check: warn when staged changes reword or remove Spec Kit rules or
+# witnesses, or mark work done without recorded evidence. It catches edits the
+# Claude Code edit hook can't see, such as ones made with sed or a script.
+# It only warns: the commit always goes ahead.
+#
+# Opt-in per repo:   git config --local hooks.specguard true
+# Program to run:    git config hooks.specguardCommand /path/to/repokeel
+#                    (default: repokeel on PATH; needs spec-guard --staged)
+# Opt-out one-shot:  SKIP=spec-guard git commit ...
+set -uo pipefail
+
+if [[ "$(git config --bool --get hooks.specguard 2>/dev/null || echo false)" != "true" ]]; then
+  exit 0
+fi
+
+if [[ -n "${SKIP:-}" ]]; then
+  IFS=',' read -ra _skip_ids <<< "$SKIP"
+  for _id in "${_skip_ids[@]}"; do
+    _id="${_id#"${_id%%[![:space:]]*}"}"
+    _id="${_id%"${_id##*[![:space:]]}"}"
+    case "$_id" in
+      spec-guard|52-spec-guard)
+        exit 0
+        ;;
+    esac
+  done
+fi
+
+bin="$(git config --get hooks.specguardCommand 2>/dev/null || true)"
+bin="${bin:-repokeel}"
+
+if ! command -v "$bin" >/dev/null 2>&1; then
+  echo "spec-guard: '$bin' not found, so staged spec changes were not checked (set hooks.specguardCommand)" >&2
+  exit 0
+fi
+
+# Capture first: with pipefail, grep -q closing the pipe early can fail the
+# pipeline even when it matched.
+help="$("$bin" spec-guard --help 2>/dev/null || true)"
+if [[ "$help" != *--staged* ]]; then
+  echo "spec-guard: '$bin' is too old to check staged spec changes; update repokeel or set hooks.specguardCommand" >&2
+  exit 0
+fi
+
+if ! "$bin" spec-guard --staged; then
+  echo "spec-guard: the check failed to run; the commit goes ahead" >&2
+fi
+exit 0

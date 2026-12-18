@@ -162,6 +162,7 @@ sudo install -o root -g wheel -m 755 ./my-post-merge-script /etc/repokeel/on-mer
 - `pre-commit.d/42-blast-radius` — warns/blocks oversized commits
 - `pre-commit.d/45-case-collisions` — catches case-insensitive filename collisions across macOS/Windows/Linux
 - `pre-commit.d/50-speckit` — optional Spec Kit artifact sync & safe-config guard (no-op outside Spec Kit repos); out-of-sync features block under `specs/` and only warn under `.specify/specs/` and `.specify/features/`
+- `pre-commit.d/52-spec-guard` — opt-in warning when staged changes reword Spec Kit rules or witnesses, or mark work done without evidence (see [Spec Guard](#spec-guard-claude-code-hook))
 - `pre-commit.d/60-ci-and-test-audit` — warns on CI/guardrail edits and newly skipped tests
 - `pre-push.d/10-no-force-push-default` — prevents force-pushing or deleting the default branch
 
@@ -175,7 +176,7 @@ sudo install -o root -g wheel -m 755 ./my-post-merge-script /etc/repokeel/on-mer
 - changes or removes a witness (`W1`, `W2`, …) in a feature's `DECISION`, `SPEC`, `DESIGN`, `PLAN` or `tasks` file
 - marks work done in `PLAN.md` or `tasks.md` when that section has no code block showing a `$ command` and its output
 
-Features can live in `.specify/features/`, `.specify/specs/` or `specs/`, in either filename case. Additions to a constitution only warn. If the guard can't read a file it asks, and if it crashes or is missing Claude Code blocks the edit. It doesn't see edits made through shell commands, and it can't judge whether recorded output is genuine.
+Features can live in `.specify/features/`, `.specify/specs/` or `specs/`, in either filename case. Additions to a constitution only warn. If the guard can't read a file it asks, and if it crashes or is missing Claude Code blocks the edit. It doesn't see edits made through shell commands (the commit check below covers those), and it can't judge whether recorded output is genuine.
 
 ```sh
 # Print hook entries for one repository; leave out --root to cover every repository
@@ -188,6 +189,18 @@ repokeel spec-guard --self-test --settings /path/to/settings.json --root /path/t
 Merge the entries into a Claude Code settings file yourself. If your managed settings set `allowManagedHooksOnly`, Claude Code silently ignores hooks in project and user settings, so the entries must go in the managed file; the self-test reports this. In unattended runs, where nobody can answer, Claude Code denies an edit the guard asks about.
 
 Point the hook at a copy of `repokeel` that agents can't overwrite. To turn the guard off, remove the entries.
+
+### At commit time
+
+The global `pre-commit.d/52-spec-guard` check applies the same rules to what is staged (HEAD against the index, so partly staged files are judged by what will be committed). It catches spec edits made with `sed` or a script. It only warns: the commit always goes ahead. It skips merge commits, whose changes were checked on their own branch.
+
+```sh
+git config --local hooks.specguard true                  # opt in, per repository
+git config hooks.specguardCommand /path/to/repokeel      # optional; default: repokeel on PATH
+repokeel spec-guard --staged                             # the same check, run by hand
+```
+
+If the program is missing or too old to have `--staged`, the check prints one line saying so. `SKIP=spec-guard git commit ...` skips it once.
 
 ---
 
