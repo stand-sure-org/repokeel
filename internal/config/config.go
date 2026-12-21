@@ -40,6 +40,9 @@ type WorkflowPolicyConfig struct {
 	// RequiredReusableWorkflows lists owner/repo/.github/workflows/<file> reusable
 	// workflows that some job in every audited repo must call.
 	RequiredReusableWorkflows []string `yaml:"required_reusable_workflows" json:"required_reusable_workflows,omitempty"`
+	// CallerTemplates maps a required workflow ref to a local file that `fix --callers`
+	// adds, by pull request, as .github/workflows/<file name of the ref>.
+	CallerTemplates map[string]string `yaml:"caller_templates" json:"caller_templates,omitempty"`
 }
 
 // HooksConfig holds optional global hook verification defaults.
