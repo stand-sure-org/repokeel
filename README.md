@@ -119,6 +119,9 @@ audit:
     # the repo that defines one may call it with a local ./.github/workflows/ path
     required_reusable_workflows:
       - "your-org/ci/.github/workflows/claude-code-review.yml"
+    # Files `fix --callers` adds, by PR, for repos missing a required workflow caller
+    caller_templates:
+      "your-org/ci/.github/workflows/claude-code-review.yml": "~/.config/repokeel/callers/claude-code-review.yml"
 
 hooks:
   # Additional entries required in your global gitignore by `hooks doctor`

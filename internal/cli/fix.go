@@ -2,6 +2,8 @@ package cli
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -20,6 +22,7 @@ func newFixCmd(gf *GlobalFlags) *cobra.Command {
 		security               bool
 		checks                 bool
 		pruneRedundantRulesets bool
+		callers                bool
 		prSample               int
 		checksFile             string
 	)
@@ -43,23 +46,43 @@ func newFixCmd(gf *GlobalFlags) *cobra.Command {
 				return output.WithCode(output.ExitUsage, err)
 			}
 
-			// Default to all three standard categories when none is explicitly selected.
-			if !settings && !security && !checks && !pruneRedundantRulesets {
-				settings, security, checks = true, true, true
+			// Default to the standard categories when none is explicitly selected.
+			if !settings && !security && !checks && !pruneRedundantRulesets && !callers {
+				settings, security, checks, callers = true, true, true, true
+			}
+
+			wp := gf.Config.Audit.WorkflowPolicy
+			var policy *audit.WorkflowPolicy
+			templates := map[string]audit.CallerTemplate{}
+			if callers {
+				policy, err = audit.NewWorkflowPolicy(nil, nil, nil, wp.RequiredReusableWorkflows)
+				if err != nil {
+					return output.WithCode(output.ExitUsage, err)
+				}
+				for ref, file := range wp.CallerTemplates {
+					content, err := os.ReadFile(expandHome(file))
+					if err != nil {
+						return output.WithCode(output.ExitUsage, fmt.Errorf("audit.workflow_policy.caller_templates[%s]: %w", ref, err))
+					}
+					templates[ref] = audit.CallerTemplate{Content: content}
+				}
 			}
 
 			auditor := audit.NewAuditor(ghclient.New(nil))
 			plan, err := auditor.ApplyFix(cmd.Context(), audit.FixOptions{
 				Options: audit.Options{
-					Org:      resolvedOrg,
-					PRSample: prSample,
-					Matcher:  matcher,
+					Org:       resolvedOrg,
+					PRSample:  prSample,
+					Matcher:   matcher,
+					Workflows: policy,
 				},
 				Apply:                  apply,
 				Settings:               settings,
 				Security:               security,
 				Checks:                 checks,
 				PruneRedundantRulesets: pruneRedundantRulesets,
+				Callers:                callers && policy != nil,
+				CallerTemplates:        templates,
 			}, args[0])
 			if err != nil {
 				return err
@@ -119,6 +142,12 @@ func newFixCmd(gf *GlobalFlags) *cobra.Command {
 					}
 					fmt.Fprintf(w, "  Prune redundant rulesets: %s\n", strings.Join(rsNames, ", "))
 				}
+				for _, c := range plan.CallersToAdd {
+					fmt.Fprintf(w, "  Add caller by PR: %s (branch %s) for %s\n", c.Path, c.Branch, c.Ref)
+				}
+				for _, u := range plan.CallerPRs {
+					fmt.Fprintf(w, "  Opened: %s\n", u)
+				}
 				if !apply {
 					fmt.Fprintf(w, "\nRe-run with --apply to execute these changes.\n")
 				}
@@ -136,7 +165,18 @@ func newFixCmd(gf *GlobalFlags) *cobra.Command {
 	cmd.Flags().BoolVar(&security, "security", false, "Remediate GitHub security controls only")
 	cmd.Flags().BoolVar(&checks, "checks", false, "Remediate required status checks only")
 	cmd.Flags().BoolVar(&pruneRedundantRulesets, "prune-redundant-rulesets", false, "Delete baseline-only repository rulesets already covered by org rulesets")
+	cmd.Flags().BoolVar(&callers, "callers", false, "Open a PR adding each missing required reusable workflow caller (audit.workflow_policy)")
 	cmd.Flags().IntVar(&prSample, "pr-sample", 5, "Number of recent merged PRs to sample")
 	cmd.Flags().StringVar(&checksFile, "checks-file", "", "Optional custom standard-checks regex file")
 	return cmd
+}
+
+// expandHome replaces a leading ~/ with the user's home directory.
+func expandHome(p string) string {
+	if rest, ok := strings.CutPrefix(p, "~/"); ok {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, rest)
+		}
+	}
+	return p
 }

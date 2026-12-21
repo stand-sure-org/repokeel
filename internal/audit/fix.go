@@ -32,6 +32,8 @@ type GovernancePlan struct {
 	ChecksToAdd     []CheckRunRef   `json:"checks_to_add,omitempty"`
 	ChecksToRemove  []string        `json:"checks_to_remove,omitempty"`
 	RulesetsToPrune []RulesetRef    `json:"rulesets_to_prune,omitempty"`
+	CallersToAdd    []CallerAdd     `json:"callers_to_add,omitempty"`
+	CallerPRs       []string        `json:"caller_prs,omitempty"`
 	Skipped         []string        `json:"skipped,omitempty"`
 }
 
@@ -41,7 +43,8 @@ func (p GovernancePlan) HasChanges() bool {
 		!p.SecurityPatch.Empty() ||
 		len(p.ChecksToAdd) > 0 ||
 		len(p.ChecksToRemove) > 0 ||
-		len(p.RulesetsToPrune) > 0
+		len(p.RulesetsToPrune) > 0 ||
+		len(p.CallersToAdd) > 0
 }
 
 // FixOptions controls which remediation categories run and whether writes execute.
@@ -52,6 +55,10 @@ type FixOptions struct {
 	Security               bool
 	Checks                 bool
 	PruneRedundantRulesets bool
+	// Callers opens a pull request adding a caller for each missing required reusable
+	// workflow that has a template in CallerTemplates (keyed by workflow ref).
+	Callers         bool
+	CallerTemplates map[string]CallerTemplate
 }
 
 // PlanFix builds a dry-run GovernancePlan (zero mutating calls).
@@ -117,6 +124,12 @@ func (a *Auditor) PlanFix(ctx context.Context, opts FixOptions, repoName string)
 		plan.RulesetsToPrune = append(plan.RulesetsToPrune, rep.RedundantRulesets...)
 	}
 
+	if opts.Callers {
+		if err := a.planCallers(ctx, opts, rep, &plan); err != nil {
+			return GovernancePlan{}, RepoAuditReport{}, err
+		}
+	}
+
 	return plan, rep, nil
 }
 
@@ -177,6 +190,11 @@ func (a *Auditor) ApplyFix(ctx context.Context, opts FixOptions, repoName string
 		if err := a.GH.DeleteRepoRuleset(ctx, plan.Org, plan.Repo, rs.ID); err != nil {
 			return plan, fmt.Errorf("delete redundant ruleset %d (%s): %w", rs.ID, rs.Name, err)
 		}
+	}
+
+	// 5. Open a pull request per missing required workflow caller
+	if err := a.applyCallers(ctx, opts, rep, &plan); err != nil {
+		return plan, err
 	}
 
 	plan.Applied = true
