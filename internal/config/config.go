@@ -37,6 +37,9 @@ type WorkflowPolicyConfig struct {
 	RestrictedActions []string `yaml:"restricted_actions" json:"restricted_actions,omitempty"`
 	// ExemptRepos lists owner/repo repositories that may run restricted actions directly.
 	ExemptRepos []string `yaml:"exempt_repos" json:"exempt_repos,omitempty"`
+	// RequiredReusableWorkflows lists owner/repo/.github/workflows/<file> reusable
+	// workflows that some job in every audited repo must call.
+	RequiredReusableWorkflows []string `yaml:"required_reusable_workflows" json:"required_reusable_workflows,omitempty"`
 }
 
 // HooksConfig holds optional global hook verification defaults.

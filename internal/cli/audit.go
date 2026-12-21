@@ -37,7 +37,7 @@ func newAuditCmd(gf *GlobalFlags) *cobra.Command {
 			}
 
 			wp := gf.Config.Audit.WorkflowPolicy
-			policy, err := audit.NewWorkflowPolicy(wp.ReusableWorkflowOwners, wp.RestrictedActions, wp.ExemptRepos)
+			policy, err := audit.NewWorkflowPolicy(wp.ReusableWorkflowOwners, wp.RestrictedActions, wp.ExemptRepos, wp.RequiredReusableWorkflows)
 			if err != nil {
 				return output.WithCode(output.ExitUsage, err)
 			}

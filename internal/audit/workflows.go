@@ -22,6 +22,8 @@ const (
 	FindingReusableOwner WorkflowFindingKind = "reusable-owner"
 	// FindingUnscanned is a workflow file that could not be checked.
 	FindingUnscanned WorkflowFindingKind = "unscanned"
+	// FindingMissingRequired is a required reusable workflow that no job in the repo calls.
+	FindingMissingRequired WorkflowFindingKind = "missing-required"
 )
 
 // maxFindingRunes caps repo-controlled strings copied into a finding.
@@ -42,15 +44,25 @@ type WorkflowPolicy struct {
 	reusableOwners    map[string]bool
 	restrictedActions map[string]bool
 	exemptRepos       map[string]bool
+	required          []requiredWorkflow
+}
+
+// requiredWorkflow is a reusable workflow every repo must call from some job.
+type requiredWorkflow struct {
+	ref       string // as configured, for findings
+	ownerRepo string // lower-cased owner/repo
+	path      string // lower-cased .github/workflows/<file>
 }
 
 // NewWorkflowPolicy builds a policy from config values, all compared case-insensitively:
 //   - reusableOwners: owners whose reusable workflows may be called (empty disables this check)
 //   - restrictedActions: "owner/repo" actions that steps must not run directly (empty disables this check)
 //   - exemptRepos: "owner/repo" repos that may run restricted actions directly
+//   - requiredReusable: "owner/repo/.github/workflows/<file>" reusable workflows that some
+//     job in every repo must call (at any ref, from any workflow file)
 //
-// It returns nil when both checks are disabled.
-func NewWorkflowPolicy(reusableOwners, restrictedActions, exemptRepos []string) (*WorkflowPolicy, error) {
+// It returns nil when every check is disabled.
+func NewWorkflowPolicy(reusableOwners, restrictedActions, exemptRepos, requiredReusable []string) (*WorkflowPolicy, error) {
 	p := &WorkflowPolicy{
 		reusableOwners:    make(map[string]bool),
 		restrictedActions: make(map[string]bool),
@@ -74,10 +86,60 @@ func NewWorkflowPolicy(reusableOwners, restrictedActions, exemptRepos []string) 
 		}
 		p.exemptRepos[strings.ToLower(r)] = true
 	}
-	if len(p.reusableOwners) == 0 && len(p.restrictedActions) == 0 {
+	for _, ref := range requiredReusable {
+		rw, err := parseRequiredWorkflow(ref)
+		if err != nil {
+			return nil, fmt.Errorf("audit.workflow_policy.required_reusable_workflows: %w", err)
+		}
+		p.required = append(p.required, rw)
+	}
+	if len(p.reusableOwners) == 0 && len(p.restrictedActions) == 0 && len(p.required) == 0 {
 		return nil, nil
 	}
 	return p, nil
+}
+
+func parseRequiredWorkflow(ref string) (requiredWorkflow, error) {
+	if strings.Contains(ref, "@") {
+		return requiredWorkflow{}, fmt.Errorf("%q: leave out the @ref; any ref satisfies it", ref)
+	}
+	parts := strings.SplitN(ref, "/", 3)
+	if len(parts) != 3 {
+		return requiredWorkflow{}, fmt.Errorf("%q: want owner/repo/.github/workflows/<file>", ref)
+	}
+	if _, _, err := ghclient.ValidateOwnerRepo(parts[0] + "/" + parts[1]); err != nil {
+		return requiredWorkflow{}, err
+	}
+	path := strings.ToLower(parts[2])
+	file, ok := strings.CutPrefix(path, ".github/workflows/")
+	if !ok || file == "" || strings.Contains(file, "/") || !(strings.HasSuffix(file, ".yml") || strings.HasSuffix(file, ".yaml")) {
+		return requiredWorkflow{}, fmt.Errorf("%q: want owner/repo/.github/workflows/<file>.yml", ref)
+	}
+	return requiredWorkflow{ref: ref, ownerRepo: strings.ToLower(parts[0] + "/" + parts[1]), path: path}, nil
+}
+
+// calls reports whether a job's uses: value calls rw from repo org/repo.
+func (rw requiredWorkflow) calls(org, repo, uses string) bool {
+	target, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(uses)), "@")
+	if local, ok := strings.CutPrefix(target, "./"); ok {
+		return strings.ToLower(org+"/"+repo) == rw.ownerRepo && local == rw.path
+	}
+	return target == rw.ownerRepo+"/"+rw.path
+}
+
+// jobUses returns every job-level uses: value in a workflow file, or nil if it cannot be parsed.
+func jobUses(text string) []string {
+	var doc workflowDoc
+	if yaml.Unmarshal([]byte(text), &doc) != nil {
+		return nil
+	}
+	var out []string
+	for _, job := range doc.Jobs {
+		if job.Uses != "" {
+			out = append(out, job.Uses)
+		}
+	}
+	return out
 }
 
 // workflowDoc holds the only parts of a workflow file the policy looks at.
@@ -164,8 +226,24 @@ func (a *Auditor) auditWorkflows(ctx context.Context, policy *WorkflowPolicy, or
 		return nil, err
 	}
 	var out []WorkflowFinding
+	var uses []string
 	for _, f := range files {
 		out = append(out, policy.CheckFile(org, repo, f)...)
+		if f.Unreadable == "" {
+			uses = append(uses, jobUses(f.Text)...)
+		}
+	}
+	for _, rw := range policy.required {
+		found := false
+		for _, u := range uses {
+			if rw.calls(org, repo, u) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			out = append(out, WorkflowFinding{Kind: FindingMissingRequired, Uses: cleanFindingText(rw.ref)})
+		}
 	}
 	return out, nil
 }
