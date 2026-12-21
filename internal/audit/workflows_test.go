@@ -15,7 +15,7 @@ import (
 
 func mustPolicy(t *testing.T, owners, actions, exempt []string) *audit.WorkflowPolicy {
 	t.Helper()
-	p, err := audit.NewWorkflowPolicy(owners, actions, exempt)
+	p, err := audit.NewWorkflowPolicy(owners, actions, exempt, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -26,7 +26,7 @@ func mustPolicy(t *testing.T, owners, actions, exempt []string) *audit.WorkflowP
 }
 
 func TestNewWorkflowPolicyValidation(t *testing.T) {
-	p, err := audit.NewWorkflowPolicy(nil, nil, nil)
+	p, err := audit.NewWorkflowPolicy(nil, nil, nil, nil)
 	if err != nil || p != nil {
 		t.Fatalf("empty settings must disable the check, got policy=%v err=%v", p, err)
 	}
@@ -38,7 +38,7 @@ func TestNewWorkflowPolicyValidation(t *testing.T) {
 		"action with ref":    {nil, {"vendor/deploy-action@v1"}, nil},
 		"exempt bare name":   {{"acme-org"}, nil, {"ci"}},
 	} {
-		if _, err := audit.NewWorkflowPolicy(args[0], args[1], args[2]); err == nil {
+		if _, err := audit.NewWorkflowPolicy(args[0], args[1], args[2], nil); err == nil {
 			t.Errorf("%s: expected an error", name)
 		}
 	}

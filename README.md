@@ -115,6 +115,10 @@ audit:
     # Repos that may run restricted actions directly, such as the one hosting the reusable workflow
     exempt_repos:
       - "your-org/ci"
+    # Reusable workflows some job in every repo must call (any ref, any workflow file name);
+    # the repo that defines one may call it with a local ./.github/workflows/ path
+    required_reusable_workflows:
+      - "your-org/ci/.github/workflows/claude-code-review.yml"
 
 hooks:
   # Additional entries required in your global gitignore by `hooks doctor`
