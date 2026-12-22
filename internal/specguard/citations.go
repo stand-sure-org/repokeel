@@ -61,7 +61,87 @@ func checkCitations(path, before, after string, read docSource) []string {
 	if w := futureVersions(self, before, after, get); w != "" {
 		warns = append(warns, w)
 	}
+	if w := unsourcedRequirements(before, after, get); w != "" {
+		warns = append(warns, w)
+	}
 	return warns
+}
+
+// Rule 4, warn only: a new requirement names no source. A source is another
+// ID (D, W, FR, NFR), an owner answer (Q3), a constitution rule ("rule 3"), or
+// a "source:" note, in the requirement or in its section heading. The rule is
+// on only when the feature's DECISION defines D IDs, so that there is
+// something to cite.
+var (
+	reqDefRE = regexp.MustCompile("^(?:(?:[-*+]\\s+|\\|\\s*|#{1,6}\\s+|\\d+[.)]\\s+)[*_`]*|[*_`]+)(N?FR)-?(\\d+[a-z]?)\\b")
+	sourceRE = regexp.MustCompile(`(?i)\bQ-?\d+\b|\brule\s+(?:\d+|[IVXLC]+)\b|\bsource:`)
+)
+
+func unsourcedRequirements(before, after string, get docSource) string {
+	decision, ok := get("DECISION.md")
+	if !ok || !definesPrefix(definedIDs(decision), "D") {
+		return ""
+	}
+	had := map[string]bool{}
+	for _, r := range requirements(before) {
+		had[r.key] = true
+	}
+	var missing []string
+	for _, r := range requirements(after) {
+		if !had[r.key] && !r.sourced {
+			missing = append(missing, r.text)
+		}
+	}
+	if len(missing) == 0 {
+		return ""
+	}
+	return "new requirements name no source (a D, W, FR or Q ID, a constitution rule, or a `source:` note): " +
+		strings.Join(missing, ", ")
+}
+
+type requirement struct {
+	key, text string
+	sourced   bool
+}
+
+func requirements(text string) []requirement {
+	var out []requirement
+	heading := ""
+	for _, b := range blocks(text) {
+		m := reqDefRE.FindStringSubmatchIndex(b)
+		if headingRE.MatchString(b) && m == nil {
+			heading = b
+			continue
+		}
+		if m == nil {
+			continue
+		}
+		key := b[m[2]:m[3]] + b[m[4]:m[5]]
+		rest := b[:m[0]] + b[m[1]:] // the block without its own ID
+		sourced := sourceRE.MatchString(rest) || sourceRE.MatchString(heading) ||
+			citesOther(rest, key) || citesOther(heading, key)
+		out = append(out, requirement{key: key, text: b[m[2]:m[5]], sourced: sourced})
+	}
+	return out
+}
+
+// citesOther reports whether text cites an ID other than self.
+func citesOther(text, self string) bool {
+	for _, m := range citeRE.FindAllStringSubmatch(text, -1) {
+		if normID(m[1], m[2]) != self {
+			return true
+		}
+	}
+	return false
+}
+
+func definesPrefix(ids map[string]bool, prefix string) bool {
+	for id := range ids {
+		if idPrefix(id) == prefix {
+			return true
+		}
+	}
+	return false
 }
 
 func danglingIDs(before, after string, get docSource) string {

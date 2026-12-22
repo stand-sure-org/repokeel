@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`spec-guard --staged` and `pre-commit.d/52-spec-guard`**: Commit-time check that applies the spec-guard rules to staged changes, so spec edits made through shell commands are caught too. Opt-in per repository (`hooks.specguard`), warn-only, skips merge commits, and explains a missing or outdated `repokeel`.
 
+- **`spec-guard` unsourced requirements**: A new `FR`/`NFR` requirement that names no source (an ID, `Q` answer, constitution rule or `source:` note, in the row or its heading) now warns, in features whose DECISION defines `D` IDs.
 - **`spec-guard` citation warnings**: Edits that newly cite an undefined `D`, `W`, `FR` or `NFR` ID, or a sibling document version later than its own, now warn (never ask), at edit time and in `--staged`.
 
 ### Fixed

@@ -132,7 +132,7 @@ func TestCitationFutureVersion(t *testing.T) {
 
 func TestCitationSelfFileUsesAfter(t *testing.T) {
 	// Editing SPEC itself: a new FR cited in the same edit is defined by that edit.
-	after := specDoc + "- **FR-003** Export nightly, as FR-003 says.\n"
+	after := specDoc + "- **FR-003** Export nightly (D1), as FR-003 says.\n"
 	got := strings.Join(checkCitations("SPEC.md", specDoc, after, docs(feature())), "\n")
 	if got != "" {
 		t.Fatalf("expected no warnings, got %q", got)
@@ -187,4 +187,44 @@ func TestCitationsUnreadableSiblingNeverAsks(t *testing.T) {
 func writePayload(path, content string) []byte {
 	b, _ := json.Marshal(map[string]any{"tool_name": "Write", "tool_input": map[string]any{"file_path": path, "content": content}})
 	return b
+}
+
+func TestRule4NewRequirementWithoutSource(t *testing.T) {
+	before := specDoc
+	after := specDoc + `- **FR-003** Export nightly.
+- **FR-004** Refines FR-001 for retries.
+- **FR-005** Owner said so (Q2).
+- **FR-006** Ack within 60 s. Source: upstream contract README.
+- **FR-007** Per constitution rule 3, keep data local.
+
+## Forget (D2)
+
+- **FR-008** Forget by id.
+`
+	got := strings.Join(checkCitations("SPEC.md", before, after, docs(feature())), "\n")
+	if !strings.Contains(got, "FR-003") {
+		t.Fatalf("FR-003 cites nothing and must warn: %q", got)
+	}
+	for _, ok := range []string{"FR-004", "FR-005", "FR-006", "FR-007", "FR-008"} {
+		if strings.Contains(got, ok) {
+			t.Fatalf("%s names a source and must not warn: %q", ok, got)
+		}
+	}
+}
+
+func TestRule4OnlyWithDecisionIDs(t *testing.T) {
+	files := feature()
+	delete(files, "DECISION.md")
+	after := specDoc + "- **FR-003** Export nightly.\n"
+	if got := strings.Join(checkCitations("SPEC.md", specDoc, after, docs(files)), "\n"); got != "" {
+		t.Fatalf("without a DECISION that defines D IDs rule 4 is off: %q", got)
+	}
+}
+
+func TestRule4RewordIsNotNew(t *testing.T) {
+	before := specDoc + "- **FR-003** Export nightly.\n"
+	after := specDoc + "- **FR-003** Export every night.\n"
+	if got := strings.Join(checkCitations("SPEC.md", before, after, docs(feature())), "\n"); got != "" {
+		t.Fatalf("an existing requirement reworded is not new: %q", got)
+	}
 }
