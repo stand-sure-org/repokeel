@@ -50,6 +50,7 @@ func newAuditCmd(gf *GlobalFlags) *cobra.Command {
 				Concurrency:     concurrency,
 				Matcher:         matcher,
 				Workflows:       policy,
+				SkipRepos:       gf.Config.Audit.SkipRepos,
 			}, args)
 			if err != nil {
 				return err

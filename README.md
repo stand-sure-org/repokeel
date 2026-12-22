@@ -104,6 +104,9 @@ audit:
   standard_checks:
     - "^CI / test$"
     - "^Secrets Detection \\(Gitleaks\\)$"
+  # Repos left out of an org-wide audit (case-insensitive); `audit <repo>` still audits them
+  skip_repos:
+    - "your-org-checkpoints"
   # Optional workflow policy; unset means workflow files are never read
   workflow_policy:
     # Only these owners' reusable workflows may be called (include your own org)

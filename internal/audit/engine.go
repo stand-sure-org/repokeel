@@ -82,6 +82,9 @@ type Options struct {
 	Matcher         *CheckMatcher
 	// Workflows enables the workflow policy check; nil skips it without any API calls.
 	Workflows *WorkflowPolicy
+	// SkipRepos names repositories (case-insensitive) left out of an org-wide audit.
+	// A repository named explicitly is audited anyway.
+	SkipRepos []string
 }
 
 // Auditor orchestrates GitHub governance and security audits.
@@ -155,8 +158,15 @@ func (a *Auditor) AuditRepos(ctx context.Context, opts Options, repos []string) 
 		if err != nil {
 			return nil, err
 		}
+		skip := make(map[string]bool, len(opts.SkipRepos))
+		for _, name := range opts.SkipRepos {
+			skip[strings.ToLower(strings.TrimSpace(name))] = true
+		}
 		for _, r := range all {
 			if r.Archived && !opts.IncludeArchived {
+				continue
+			}
+			if skip[strings.ToLower(r.Name)] {
 				continue
 			}
 			// GET /orgs/{org}/repos omits allow_auto_merge, allow_update_branch,
