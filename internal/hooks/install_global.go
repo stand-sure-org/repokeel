@@ -150,6 +150,10 @@ func InstallGlobal(opts InstallGlobalOptions) (InstallGlobalResult, error) {
 
 	fmt.Fprintf(out, "Pending changes for %s:\n", targetDir)
 	for _, d := range diffs {
+		if d.InstalledAs != "" {
+			fmt.Fprintf(out, "  [%s] %s (as %s; Entire's wrapper is kept)\n", d.Status, d.RelPath, d.InstalledAs)
+			continue
+		}
 		fmt.Fprintf(out, "  [%s] %s\n", d.Status, d.RelPath)
 	}
 	fmt.Fprintf(out, "Apply these changes? [y/N]: ")
@@ -165,9 +169,15 @@ func InstallGlobal(opts InstallGlobalOptions) (InstallGlobalResult, error) {
 	if err != nil {
 		return InstallGlobalResult{}, err
 	}
-	diffSet := make(map[string]bool, len(diffs))
+	// Write each changed file where DiffGlobal found it (<hook>.pre-entire for
+	// a hook Entire wraps, so Entire's wrapper stays in place).
+	diffSet := make(map[string]string, len(diffs))
 	for _, d := range diffs {
-		diffSet[d.RelPath] = true
+		target := d.RelPath
+		if d.InstalledAs != "" {
+			target = d.InstalledAs
+		}
+		diffSet[d.RelPath] = target
 	}
 
 	// Refuse symlink at targetDir itself before writing
@@ -191,16 +201,17 @@ func InstallGlobal(opts InstallGlobalOptions) (InstallGlobalResult, error) {
 
 	var written []string
 	for _, tmpl := range templates {
-		if !diffSet[tmpl.RelPath] {
+		target, changed := diffSet[tmpl.RelPath]
+		if !changed {
 			continue
 		}
-		if symPath, isSym, err := hasSymlinkComponent(targetDir, tmpl.RelPath); err != nil {
+		if symPath, isSym, err := hasSymlinkComponent(targetDir, target); err != nil {
 			return InstallGlobalResult{}, err
 		} else if isSym {
-			return InstallGlobalResult{}, fmt.Errorf("refusing to write hook %s: symlink detected at %s", tmpl.RelPath, symPath)
+			return InstallGlobalResult{}, fmt.Errorf("refusing to write hook %s: symlink detected at %s", target, symPath)
 		}
 
-		rel := filepath.FromSlash(tmpl.RelPath)
+		rel := filepath.FromSlash(target)
 		if parent := filepath.Dir(rel); parent != "." {
 			if err := root.MkdirAll(parent, 0o755); err != nil {
 				return InstallGlobalResult{}, fmt.Errorf("refusing/failed mkdir %s under %s: %w", parent, targetDir, err)
@@ -231,7 +242,7 @@ func InstallGlobal(opts InstallGlobalOptions) (InstallGlobalResult, error) {
 			_ = root.Remove(tmpName)
 			return InstallGlobalResult{}, err
 		}
-		written = append(written, tmpl.RelPath)
+		written = append(written, target)
 	}
 
 	return InstallGlobalResult{

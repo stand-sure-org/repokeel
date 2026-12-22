@@ -22,6 +22,12 @@ fi
 
 # 2. Chain to the repository's local post-rewrite hook if present and executable
 LOCAL_HOOK="$GIT_COMMON_DIR/hooks/post-rewrite"
-if [[ -x "$LOCAL_HOOK" && "$(cd "$(dirname "$LOCAL_HOOK")" && pwd -P)/$(basename "$LOCAL_HOOK")" != "$HOOK_DIR/$(basename "$0")" ]]; then
+# Entire may wrap this hook (it moves it to post-rewrite.pre-entire and runs it with
+# ENTIRE_CHAINING_POST_REWRITE=1, after running Entire itself). A repo-local Entire wrapper would
+# run Entire again, so run the repo hook that wrapper wraps instead.
+if [[ -n "${ENTIRE_CHAINING_POST_REWRITE:-}" ]] && grep -q '^# Entire CLI hooks' "$LOCAL_HOOK" 2>/dev/null; then
+  LOCAL_HOOK="$LOCAL_HOOK.pre-entire"
+fi
+if [[ -x "$LOCAL_HOOK" && "$(cd "$(dirname "$LOCAL_HOOK")" && pwd -P)/$(basename "$LOCAL_HOOK")" != "$HOOK_DIR/post-rewrite" ]]; then
   "$LOCAL_HOOK" "$@" < "$STDIN_FILE"
 fi

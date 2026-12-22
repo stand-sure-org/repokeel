@@ -11,8 +11,38 @@ import (
 // FileDiff describes differences between an embedded canonical hook and the installed file.
 type FileDiff struct {
 	RelPath string `json:"rel_path"`
-	Status  string `json:"status"` // "missing", "modified", "mode_mismatch", "symlink_refused"
-	Diff    string `json:"diff,omitempty"`
+	// InstalledAs is the file compared and written when it differs from RelPath:
+	// <hook>.pre-entire for a hook Entire has wrapped.
+	InstalledAs string `json:"installed_as,omitempty"`
+	Status      string `json:"status"` // "missing", "modified", "mode_mismatch", "symlink_refused"
+	Diff        string `json:"diff,omitempty"`
+}
+
+// entireMarker is the line Entire puts in each git hook wrapper it installs.
+var entireMarker = []byte("\n# Entire CLI hooks\n")
+
+// installedPath returns where the canonical file rel lives under targetDir.
+// `entire enable` moves a global hook to <hook>.pre-entire and puts its own
+// wrapper (which runs Entire, then that file) in its place. For such a hook the
+// canonical dispatcher belongs in <hook>.pre-entire and the wrapper is kept.
+func installedPath(targetDir, rel string) string {
+	if strings.Contains(rel, "/") {
+		return rel
+	}
+	dst := filepath.Join(targetDir, rel)
+	info, err := os.Lstat(dst)
+	if err != nil || !info.Mode().IsRegular() {
+		return rel
+	}
+	wrapped, err := os.Lstat(dst + ".pre-entire")
+	if err != nil || !wrapped.Mode().IsRegular() {
+		return rel
+	}
+	data, err := os.ReadFile(dst)
+	if err != nil || !bytes.Contains(data, entireMarker) {
+		return rel
+	}
+	return rel + ".pre-entire"
 }
 
 // hasSymlinkComponent checks whether base or any relative component under base is a symlink.
@@ -54,25 +84,30 @@ func DiffGlobal(targetDir string) ([]FileDiff, error) {
 
 	var diffs []FileDiff
 	for _, tmpl := range templates {
-		if symPath, isSym, err := hasSymlinkComponent(targetDir, tmpl.RelPath); err != nil {
+		target := installedPath(targetDir, tmpl.RelPath)
+		installedAs := ""
+		if target != tmpl.RelPath {
+			installedAs = target
+		}
+		if symPath, isSym, err := hasSymlinkComponent(targetDir, target); err != nil {
 			return nil, err
 		} else if isSym {
 			diffs = append(diffs, FileDiff{
-				RelPath: tmpl.RelPath,
-				Status:  "symlink_refused",
-				Diff:    fmt.Sprintf("# REFUSED: %s involves symlink %s (will not read symlink target)\n", tmpl.RelPath, symPath),
+				RelPath: tmpl.RelPath, InstalledAs: installedAs,
+				Status: "symlink_refused",
+				Diff:   fmt.Sprintf("# REFUSED: %s involves symlink %s (will not read symlink target)\n", target, symPath),
 			})
 			continue
 		}
 
-		dst := filepath.Join(targetDir, filepath.FromSlash(tmpl.RelPath))
+		dst := filepath.Join(targetDir, filepath.FromSlash(target))
 		info, err := os.Lstat(dst)
 		if err != nil {
 			if os.IsNotExist(err) {
 				diffs = append(diffs, FileDiff{
-					RelPath: tmpl.RelPath,
-					Status:  "missing",
-					Diff:    formatUnifiedDiff(tmpl.RelPath, nil, tmpl.Content),
+					RelPath: tmpl.RelPath, InstalledAs: installedAs,
+					Status: "missing",
+					Diff:   formatUnifiedDiff(target, nil, tmpl.Content),
 				})
 				continue
 			}
@@ -80,9 +115,9 @@ func DiffGlobal(targetDir string) ([]FileDiff, error) {
 		}
 		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
 			diffs = append(diffs, FileDiff{
-				RelPath: tmpl.RelPath,
-				Status:  "symlink_refused",
-				Diff:    fmt.Sprintf("# REFUSED: %s is not a regular file\n", tmpl.RelPath),
+				RelPath: tmpl.RelPath, InstalledAs: installedAs,
+				Status: "symlink_refused",
+				Diff:   fmt.Sprintf("# REFUSED: %s is not a regular file\n", target),
 			})
 			continue
 		}
@@ -93,17 +128,17 @@ func DiffGlobal(targetDir string) ([]FileDiff, error) {
 		}
 		if !bytes.Equal(cur, tmpl.Content) {
 			diffs = append(diffs, FileDiff{
-				RelPath: tmpl.RelPath,
-				Status:  "modified",
-				Diff:    formatUnifiedDiff(tmpl.RelPath, cur, tmpl.Content),
+				RelPath: tmpl.RelPath, InstalledAs: installedAs,
+				Status: "modified",
+				Diff:   formatUnifiedDiff(target, cur, tmpl.Content),
 			})
 			continue
 		}
 		if info.Mode()&0o111 == 0 {
 			diffs = append(diffs, FileDiff{
-				RelPath: tmpl.RelPath,
-				Status:  "mode_mismatch",
-				Diff:    fmt.Sprintf("# %s is not executable (mode %04o; want 0755)\n", tmpl.RelPath, info.Mode().Perm()),
+				RelPath: tmpl.RelPath, InstalledAs: installedAs,
+				Status: "mode_mismatch",
+				Diff:   fmt.Sprintf("# %s is not executable (mode %04o; want 0755)\n", target, info.Mode().Perm()),
 			})
 		}
 	}
