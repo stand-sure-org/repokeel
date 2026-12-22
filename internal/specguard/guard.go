@@ -78,7 +78,43 @@ func Evaluate(payload []byte) (Result, error) {
 	if err != nil {
 		return cannotEvaluate(ti.FilePath, err), nil
 	}
+	if kind != kindConstitution {
+		res.Warn = append(res.Warn, checkCitations(ti.FilePath, before, after, diskDocs(ti.FilePath))...)
+	}
 	return res, nil
+}
+
+// diskDocs reads a feature document's siblings and constitution from disk.
+// A missing or unreadable document reports ok=false; it never asks.
+func diskDocs(path string) docSource {
+	dir, constitution := featureDocs(path)
+	return func(role string) (string, bool) {
+		target := constitution
+		if role != "constitution" {
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				return "", false
+			}
+			target = ""
+			for _, e := range entries {
+				if strings.EqualFold(e.Name(), role) {
+					target = filepath.Join(dir, e.Name())
+					break
+				}
+			}
+			if target == "" {
+				return "", false
+			}
+		}
+		if _, err := os.Stat(target); err != nil {
+			return "", false
+		}
+		text, err := readDocument(target)
+		if err != nil {
+			return "", false
+		}
+		return text, true
+	}
 }
 
 func cannotEvaluate(path string, err error) Result {

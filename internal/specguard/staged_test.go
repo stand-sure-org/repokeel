@@ -200,3 +200,28 @@ func TestCheckStagedOutsideARepository(t *testing.T) {
 		t.Fatal("want an error outside a git repository")
 	}
 }
+
+func TestStagedCitationsReadTheIndex(t *testing.T) {
+	dir, git := gitRepo(t)
+	feat := filepath.Join(dir, "specs", "demo")
+	if err := os.MkdirAll(feat, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, s string) {
+		if err := os.WriteFile(filepath.Join(feat, name), []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The index defines only D1; the working tree also defines D2, unstaged.
+	write("decision.md", "# Decisions\n\n| D1 | One process. |\n")
+	git("add", ".")
+	git("commit", "-q", "-m", "init")
+	write("decision.md", "# Decisions\n\n| D1 | One process. |\n| D2 | Local data. |\n")
+	write("DESIGN.md", "# Design\n\nPer D1 and D2.\n")
+	git("add", "specs/demo/DESIGN.md")
+
+	rep := checkStaged(t, dir)
+	if !mentions(rep.Notes, "D2 (DECISION.md)") || len(rep.Findings) != 0 {
+		t.Fatalf("D2 is not defined in the index, so it must warn: %+v", rep)
+	}
+}

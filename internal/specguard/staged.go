@@ -66,6 +66,7 @@ func CheckStaged(ctx context.Context, dir string) (StagedReport, error) {
 	}
 
 	var rep StagedReport
+	var index func(path string) docSource
 	for _, c := range changes {
 		kind := classifyPath(c.path)
 		if kind == kindOther {
@@ -99,6 +100,12 @@ func CheckStaged(ctx context.Context, dir string) (StagedReport, error) {
 		if err != nil {
 			rep.Findings = append(rep.Findings, cannotEvaluateAt(c.path, err))
 			continue
+		}
+		if kind != kindConstitution && c.status != 'D' {
+			if index == nil {
+				index = indexDocs(ctx, dir)
+			}
+			res.Warn = append(res.Warn, checkCitations(c.path, before, after, index(c.path))...)
 		}
 		for _, m := range res.Ask {
 			rep.Findings = append(rep.Findings, c.path+": "+m)
@@ -192,4 +199,38 @@ func gitOutput(ctx context.Context, dir string, args ...string) ([]byte, error) 
 		return nil, fmt.Errorf("git %s: %w: %s", args[0], err, msg)
 	}
 	return out, nil
+}
+
+// indexDocs returns, per staged path, a reader of its siblings and
+// constitution as they are in the index. Names are matched without case,
+// since both cases are allowed; anything unreadable reports ok=false.
+func indexDocs(ctx context.Context, dir string) func(path string) docSource {
+	byLower := map[string]string{}
+	if raw, err := gitOutput(ctx, dir, "ls-files", "-z", "--cached"); err == nil {
+		for _, p := range strings.Split(string(raw), "\x00") {
+			if p != "" {
+				byLower[strings.ToLower(p)] = p
+			}
+		}
+	}
+	read := func(rel string) (string, bool) {
+		p, ok := byLower[strings.ToLower(filepath.ToSlash(rel))]
+		if !ok {
+			return "", false
+		}
+		text, err := blob(ctx, dir, ":"+p)
+		if err != nil {
+			return "", false
+		}
+		return text, true
+	}
+	return func(path string) docSource {
+		featureDir, constitution := featureDocs(path)
+		return func(role string) (string, bool) {
+			if role == "constitution" {
+				return read(constitution)
+			}
+			return read(filepath.Join(featureDir, role))
+		}
+	}
 }
