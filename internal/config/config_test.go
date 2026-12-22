@@ -89,3 +89,55 @@ func TestResolveOrgPriority(t *testing.T) {
 		t.Errorf("got %q, want from-flag", got)
 	}
 }
+
+func TestLoadAuditRepos(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "config.yaml")
+	content := `audit:
+  repos:
+    mcp-langchain-bridge:
+      required_checks: ["test"]
+      ignored_checks: ["merge-checks / outdated"]
+`
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(p, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc := cfg.Audit.Repos["mcp-langchain-bridge"]
+	if len(rc.RequiredChecks) != 1 || rc.RequiredChecks[0] != "test" ||
+		len(rc.IgnoredChecks) != 1 || rc.IgnoredChecks[0] != "merge-checks / outdated" {
+		t.Fatalf("unexpected repos entry: %+v", rc)
+	}
+}
+
+func TestLoadAuditReposRejectsConflicts(t *testing.T) {
+	cases := map[string]string{
+		"required and ignored": `audit:
+  repos:
+    demo:
+      required_checks: ["test"]
+      ignored_checks: ["test"]
+`,
+		"same repo twice": `audit:
+  repos:
+    Demo:
+      required_checks: ["a"]
+    demo:
+      required_checks: ["b"]
+`,
+	}
+	for name, content := range cases {
+		t.Run(name, func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Load(p, true); err == nil {
+				t.Fatal("expected a validation error")
+			}
+		})
+	}
+}

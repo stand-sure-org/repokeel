@@ -9,6 +9,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/stand-sure-org/repokeel/internal/audit"
+	"github.com/stand-sure-org/repokeel/internal/config"
 	"github.com/stand-sure-org/repokeel/internal/ghclient"
 	"github.com/stand-sure-org/repokeel/internal/output"
 )
@@ -51,6 +52,7 @@ func newAuditCmd(gf *GlobalFlags) *cobra.Command {
 				Matcher:         matcher,
 				Workflows:       policy,
 				SkipRepos:       gf.Config.Audit.SkipRepos,
+				RepoChecks:      repoCheckPolicies(gf.Config.Audit),
 			}, args)
 			if err != nil {
 				return err
@@ -169,10 +171,16 @@ func formatChecksDrift(r audit.RepoAuditReport) string {
 	if r.Error != "" {
 		return "ERROR: " + r.Error
 	}
-	if r.NoCIObserved {
-		return "no CI observed"
-	}
 	var parts []string
+	for _, d := range r.DeclaredNotRequired {
+		parts = append(parts, "DECLARED NOT REQUIRED: "+d)
+	}
+	for _, d := range r.DeclaredNotObserved {
+		parts = append(parts, "DECLARED NOT SEEN: "+d)
+	}
+	if r.NoCIObserved {
+		return strings.Join(append(parts, "no CI observed"), "; ")
+	}
 	for _, m := range r.MissingChecks {
 		parts = append(parts, "MISSING: "+m)
 	}
@@ -183,4 +191,17 @@ func formatChecksDrift(r audit.RepoAuditReport) string {
 		return "ok"
 	}
 	return strings.Join(parts, "; ")
+}
+
+// repoCheckPolicies converts audit.repos config into the auditor's per-repo policy.
+// Both `audit` and `fix` use it so neither can miss the setting.
+func repoCheckPolicies(cfg config.AuditConfig) map[string]audit.RepoCheckPolicy {
+	if len(cfg.Repos) == 0 {
+		return nil
+	}
+	out := make(map[string]audit.RepoCheckPolicy, len(cfg.Repos))
+	for name, rc := range cfg.Repos {
+		out[name] = audit.RepoCheckPolicy{Required: rc.RequiredChecks, Ignored: rc.IgnoredChecks}
+	}
+	return out
 }

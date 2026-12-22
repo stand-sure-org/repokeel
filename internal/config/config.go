@@ -26,6 +26,18 @@ type AuditConfig struct {
 	StandardChecks []string             `yaml:"standard_checks" json:"standard_checks,omitempty"`
 	SkipRepos      []string             `yaml:"skip_repos" json:"skip_repos,omitempty"`
 	WorkflowPolicy WorkflowPolicyConfig `yaml:"workflow_policy" json:"workflow_policy,omitempty"`
+	// Repos holds per-repo check policy keyed by repository name (case-insensitive).
+	Repos map[string]RepoAuditConfig `yaml:"repos" json:"repos,omitempty"`
+}
+
+// RepoAuditConfig adds to the org-wide standard checks for one repository.
+// Check names are exact check-run contexts, not regexes.
+type RepoAuditConfig struct {
+	// RequiredChecks must be required on the default branch; audit reports drift
+	// when one is not, and `fix --checks` never proposes removing one.
+	RequiredChecks []string `yaml:"required_checks" json:"required_checks,omitempty"`
+	// IgnoredChecks are never proposed for requiring. An already-required one stays.
+	IgnoredChecks []string `yaml:"ignored_checks" json:"ignored_checks,omitempty"`
 }
 
 // WorkflowPolicyConfig restricts what audited repos' GitHub Actions workflows may
@@ -102,7 +114,33 @@ func Load(path string, explicit bool) (Config, error) {
 		return Config{}, fmt.Errorf("parse config %s: %w", path, err)
 	}
 	cfg.Org = strings.TrimSpace(cfg.Org)
+	if err := cfg.Audit.validateRepos(); err != nil {
+		return Config{}, fmt.Errorf("config %s: %w", path, err)
+	}
 	return cfg, nil
+}
+
+// validateRepos rejects audit.repos entries that both require and ignore a check,
+// or that name the same repository twice in different case.
+func (a AuditConfig) validateRepos() error {
+	seen := make(map[string]string, len(a.Repos))
+	for name, rc := range a.Repos {
+		key := strings.ToLower(name)
+		if prev, ok := seen[key]; ok {
+			return fmt.Errorf("audit.repos: %q and %q name the same repository", prev, name)
+		}
+		seen[key] = name
+		req := make(map[string]bool, len(rc.RequiredChecks))
+		for _, c := range rc.RequiredChecks {
+			req[c] = true
+		}
+		for _, c := range rc.IgnoredChecks {
+			if req[c] {
+				return fmt.Errorf("audit.repos.%s: %q is in both required_checks and ignored_checks", name, c)
+			}
+		}
+	}
+	return nil
 }
 
 // ResolveOrg resolves the target GitHub organization in priority order:

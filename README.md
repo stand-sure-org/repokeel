@@ -109,6 +109,14 @@ audit:
   # Repos left out of an org-wide audit (case-insensitive); `audit <repo>` still audits them
   skip_repos:
     - "your-org-checkpoints"
+  # Per-repo check policy (repo names case-insensitive; check names exact, not regexes).
+  # required_checks: audit reports drift when one is not required by an active ruleset,
+  #   and `fix --checks` adds it once seen on a recent merged PR (never removes it).
+  # ignored_checks: never proposed for requiring; an already-required one stays.
+  repos:
+    your-service:
+      required_checks: ["test"]
+      ignored_checks: ["merge-checks / outdated"]
   # Optional workflow policy; unset means workflow files are never read
   workflow_policy:
     # Only these owners' reusable workflows may be called (include your own org)
