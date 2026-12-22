@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`spec-guard --staged` and `pre-commit.d/52-spec-guard`**: Commit-time check that applies the spec-guard rules to staged changes, so spec edits made through shell commands are caught too. Opt-in per repository (`hooks.specguard`), warn-only, skips merge commits, and explains a missing or outdated `repokeel`.
 
+- **`spec-guard` citation warnings**: Edits that newly cite an undefined `D`, `W`, `FR` or `NFR` ID, or a sibling document version later than its own, now warn (never ask), at edit time and in `--staged`.
+
 ### Fixed
 - **`50-speckit` feature layouts**: The spec/plan/tasks sync check now also covers `.specify/specs/` and `.specify/features/` (as warnings) and accepts either filename case. Previously it only checked lowercase names under `specs/`.
 - **Template tests** no longer leave `__pycache__` in `internal/hooks/templates/`, where `go:embed` would bundle it into local builds.

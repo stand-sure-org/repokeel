@@ -196,6 +196,11 @@ sudo install -o root -g wheel -m 755 ./my-post-merge-script /etc/repokeel/on-mer
 - changes or removes a witness (`W1`, `W2`, …) in a feature's `DECISION`, `SPEC`, `DESIGN`, `PLAN` or `tasks` file
 - marks work done in `PLAN.md` or `tasks.md` when that section has no code block showing a `$ command` and its output
 
+It also warns, without asking, when an edit to a feature document newly cites:
+
+- an ID that its home document doesn't define (yet): `D…` in `DECISION`, `W…` in the constitution or `SPEC`, `FR-…`/`NFR-…` in `SPEC`. A family the home document never defines isn't checked, and the `**Changes:**` paragraph and code blocks are skipped.
+- a version of a sibling document later than that document's `**Version:**`, such as `from DECISION 0.12` when DECISION is at 0.11. In the header any `DECISION 0.12` counts; in the body only `DECISION v0.12` or `DECISION version 0.12` does, since a bare number there is usually a section.
+
 Features can live in `.specify/features/`, `.specify/specs/` or `specs/`, in either filename case. Additions to a constitution only warn. If the guard can't read a file it asks, and if it crashes or is missing Claude Code blocks the edit. It doesn't see edits made through shell commands (the commit check below covers those), and it can't judge whether recorded output is genuine.
 
 ```sh
