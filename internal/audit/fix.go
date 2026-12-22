@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 
 	"github.com/stand-sure-org/repokeel/internal/ghclient"
@@ -104,19 +105,32 @@ func (a *Auditor) PlanFix(ctx context.Context, opts FixOptions, repoName string)
 	}
 
 	if opts.Checks {
+		obsByName := make(map[string]CheckRunRef, len(rep.ObservedChecks))
+		for _, o := range rep.ObservedChecks {
+			obsByName[o.Name] = o
+		}
 		if rep.NoCIObserved {
 			plan.Skipped = append(plan.Skipped, "required_checks: no CI observed on recent merged PRs")
 		} else {
-			obsByName := make(map[string]CheckRunRef, len(rep.ObservedChecks))
-			for _, o := range rep.ObservedChecks {
-				obsByName[o.Name] = o
-			}
 			for _, name := range rep.UnrequiredChecks {
 				if ref, ok := obsByName[name]; ok {
 					plan.ChecksToAdd = append(plan.ChecksToAdd, ref)
 				}
 			}
 			plan.ChecksToRemove = append(plan.ChecksToRemove, rep.MissingChecks...)
+		}
+		// Declared checks: require the ones seen on recent PRs. One never seen would
+		// block every pull request, so it is left for a human to require.
+		for _, name := range rep.DeclaredNotRequired {
+			ref, ok := obsByName[name]
+			if !ok {
+				plan.Skipped = append(plan.Skipped, fmt.Sprintf(
+					"required_checks: declared check %q not seen on recent merged PRs; requiring it would block every PR", name))
+				continue
+			}
+			if !slices.Contains(plan.ChecksToAdd, ref) {
+				plan.ChecksToAdd = append(plan.ChecksToAdd, ref)
+			}
 		}
 	}
 
@@ -211,6 +225,42 @@ func (a *Auditor) applyRequiredChecks(ctx context.Context, plan GovernancePlan, 
 		removeSet[r] = true
 	}
 
+	// Load the repo's active branch rulesets first: they hold the integration ids of
+	// required checks that were not observed, and the ruleset to update.
+	summaries, err := a.GH.ListRepoRulesets(ctx, plan.Org, plan.Repo)
+	if err != nil {
+		return err
+	}
+	var active []ghclient.RulesetDetail
+	existingIDs := make(map[string]int)
+	for _, s := range summaries {
+		if s.SourceType != "Repository" || s.Target != "branch" {
+			continue
+		}
+		detail, err := a.GH.GetRepoRuleset(ctx, plan.Org, plan.Repo, s.ID)
+		if err != nil {
+			return fmt.Errorf("read ruleset %d (%s): %w", s.ID, s.Name, err)
+		}
+		if detail.Enforcement != "active" {
+			continue
+		}
+		active = append(active, detail)
+		for _, rule := range detail.Rules {
+			if rule.Type != "required_status_checks" || len(rule.Parameters) == 0 {
+				continue
+			}
+			var params ghclient.RequiredStatusChecksParams
+			if err := json.Unmarshal(rule.Parameters, &params); err != nil {
+				continue
+			}
+			for _, c := range params.RequiredStatusChecks {
+				if c.IntegrationID != nil {
+					existingIDs[c.Context] = *c.IntegrationID
+				}
+			}
+		}
+	}
+
 	desired := make(map[string]CheckRunRef)
 	for _, existing := range rep.RequiredChecks {
 		if removeSet[existing] {
@@ -219,7 +269,7 @@ func (a *Auditor) applyRequiredChecks(ctx context.Context, plan GovernancePlan, 
 		if ref, ok := obsByName[existing]; ok {
 			desired[existing] = ref
 		} else {
-			desired[existing] = CheckRunRef{Name: existing}
+			desired[existing] = CheckRunRef{Name: existing, AppID: existingIDs[existing]}
 		}
 	}
 	for _, add := range plan.ChecksToAdd {
@@ -243,19 +293,8 @@ func (a *Auditor) applyRequiredChecks(ctx context.Context, plan GovernancePlan, 
 		reqChecks = append(reqChecks, item)
 	}
 
-	// Find an existing repo branch ruleset containing required_status_checks, if any.
-	summaries, err := a.GH.ListRepoRulesets(ctx, plan.Org, plan.Repo)
-	if err != nil {
-		return err
-	}
-	for _, s := range summaries {
-		if s.SourceType != "Repository" || s.Target != "branch" {
-			continue
-		}
-		detail, err := a.GH.GetRepoRuleset(ctx, plan.Org, plan.Repo, s.ID)
-		if err != nil {
-			continue
-		}
+	// Update the first active repo branch ruleset containing required_status_checks, if any.
+	for _, detail := range active {
 		for i, rule := range detail.Rules {
 			if rule.Type == "required_status_checks" {
 				// Preserve existing strict_required_status_checks_policy instead of resetting to false.

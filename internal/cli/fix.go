@@ -71,10 +71,11 @@ func newFixCmd(gf *GlobalFlags) *cobra.Command {
 			auditor := audit.NewAuditor(ghclient.New(nil))
 			plan, err := auditor.ApplyFix(cmd.Context(), audit.FixOptions{
 				Options: audit.Options{
-					Org:       resolvedOrg,
-					PRSample:  prSample,
-					Matcher:   matcher,
-					Workflows: policy,
+					Org:        resolvedOrg,
+					PRSample:   prSample,
+					Matcher:    matcher,
+					Workflows:  policy,
+					RepoChecks: repoCheckPolicies(gf.Config.Audit),
 				},
 				Apply:                  apply,
 				Settings:               settings,

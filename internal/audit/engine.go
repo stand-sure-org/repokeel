@@ -3,6 +3,7 @@ package audit
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -67,10 +68,16 @@ type RepoAuditReport struct {
 	NoCIObserved      bool                    `json:"no_ci_observed"`
 	MissingChecks     []string                `json:"missing_checks,omitempty"`
 	UnrequiredChecks  []string                `json:"unrequired_checks,omitempty"`
-	WorkflowFindings  []WorkflowFinding       `json:"workflow_findings,omitempty"`
-	WorkflowScanError string                  `json:"workflow_scan_error,omitempty"`
-	HasDrift          bool                    `json:"has_drift"`
-	Error             string                  `json:"error,omitempty"`
+	// DeclaredNotRequired lists checks the repo's audit.repos entry requires that no
+	// active ruleset requires. It is drift even when no CI was observed.
+	DeclaredNotRequired []string `json:"declared_not_required,omitempty"`
+	// DeclaredNotObserved lists declared checks absent from the sampled merged PRs.
+	// It is not drift by itself: a new workflow has not reached the sample yet.
+	DeclaredNotObserved []string          `json:"declared_not_observed,omitempty"`
+	WorkflowFindings    []WorkflowFinding `json:"workflow_findings,omitempty"`
+	WorkflowScanError   string            `json:"workflow_scan_error,omitempty"`
+	HasDrift            bool              `json:"has_drift"`
+	Error               string            `json:"error,omitempty"`
 }
 
 // Options configures an audit run.
@@ -85,6 +92,27 @@ type Options struct {
 	// SkipRepos names repositories (case-insensitive) left out of an org-wide audit.
 	// A repository named explicitly is audited anyway.
 	SkipRepos []string
+	// RepoChecks holds per-repo check policy, keyed by repository name (case-insensitive).
+	RepoChecks map[string]RepoCheckPolicy
+}
+
+// RepoCheckPolicy adds to the org-wide standard checks for one repository.
+// Names are exact check-run contexts, not regexes.
+type RepoCheckPolicy struct {
+	// Required checks must be required on the default branch and are never proposed for removal.
+	Required []string
+	// Ignored checks are never proposed for requiring. A check already required stays required.
+	Ignored []string
+}
+
+// repoCheckPolicy returns the policy for repo, matching names case-insensitively.
+func (o Options) repoCheckPolicy(repo string) RepoCheckPolicy {
+	for name, p := range o.RepoChecks {
+		if strings.EqualFold(name, repo) {
+			return p
+		}
+	}
+	return RepoCheckPolicy{}
 }
 
 // Auditor orchestrates GitHub governance and security audits.
@@ -278,6 +306,7 @@ func (a *Auditor) auditOne(ctx context.Context, opts Options, baseline orgBaseli
 	rep.ObservedChecks = observed
 	rep.NoCIObserved = len(observed) == 0
 	rep.MissingChecks, rep.UnrequiredChecks = DiffChecks(requiredChecks, observed, opts.Matcher)
+	applyRepoCheckPolicy(&rep, opts.repoCheckPolicy(repo.Name))
 
 	// 5. Workflow policy. An incomplete scan counts as drift so it cannot pass as clean.
 	if opts.Workflows != nil {
@@ -292,6 +321,7 @@ func (a *Auditor) auditOne(ctx context.Context, opts Options, baseline orgBaseli
 		rep.Security.HasDrift() ||
 		len(rep.MissingChecks) > 0 ||
 		len(rep.UnrequiredChecks) > 0 ||
+		len(rep.DeclaredNotRequired) > 0 ||
 		len(rep.WorkflowFindings) > 0 ||
 		rep.WorkflowScanError != "" ||
 		strings.HasPrefix(rep.RulesetStatus, "baseline-only")
@@ -418,6 +448,10 @@ func (a *Auditor) auditRulesets(ctx context.Context, org, repo string, baseline 
 		if !thisHasReqChecks && !thisHasExtra {
 			redundant = append(redundant, RulesetRef{ID: detail.ID, Name: detail.Name})
 		}
+		// Only an active ruleset enforces its checks; "evaluate" and "disabled" do not.
+		if detail.Enforcement != "active" {
+			continue
+		}
 		for _, chk := range ghclient.ExtractRequiredChecks(detail) {
 			reqSet[chk] = true
 		}
@@ -470,4 +504,48 @@ func (a *Auditor) auditObservedChecks(ctx context.Context, org, repo string, sam
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
+}
+
+// applyRepoCheckPolicy folds one repo's declared and ignored checks into rep.
+// Declared checks are never stale (MissingChecks) and are reported apart from the
+// matcher's UnrequiredChecks; ignored checks are only dropped from UnrequiredChecks.
+func applyRepoCheckPolicy(rep *RepoAuditReport, p RepoCheckPolicy) {
+	if len(p.Required) == 0 && len(p.Ignored) == 0 {
+		return
+	}
+	declared := make(map[string]bool, len(p.Required))
+	for _, c := range p.Required {
+		declared[c] = true
+	}
+	ignored := make(map[string]bool, len(p.Ignored))
+	for _, c := range p.Ignored {
+		ignored[c] = true
+	}
+	required := make(map[string]bool, len(rep.RequiredChecks))
+	for _, c := range rep.RequiredChecks {
+		required[c] = true
+	}
+	observed := make(map[string]bool, len(rep.ObservedChecks))
+	for _, o := range rep.ObservedChecks {
+		observed[o.Name] = true
+	}
+
+	rep.MissingChecks = slices.DeleteFunc(rep.MissingChecks, func(c string) bool { return declared[c] })
+	rep.UnrequiredChecks = slices.DeleteFunc(rep.UnrequiredChecks, func(c string) bool { return declared[c] || ignored[c] })
+	if len(rep.MissingChecks) == 0 {
+		rep.MissingChecks = nil
+	}
+	if len(rep.UnrequiredChecks) == 0 {
+		rep.UnrequiredChecks = nil
+	}
+	for c := range declared {
+		if !required[c] {
+			rep.DeclaredNotRequired = append(rep.DeclaredNotRequired, c)
+		}
+		if !observed[c] {
+			rep.DeclaredNotObserved = append(rep.DeclaredNotObserved, c)
+		}
+	}
+	sort.Strings(rep.DeclaredNotRequired)
+	sort.Strings(rep.DeclaredNotObserved)
 }
