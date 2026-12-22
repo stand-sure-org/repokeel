@@ -14,7 +14,7 @@
 | Area | Commands | What it does |
 | --- | --- | --- |
 | **GitHub Governance & Security** | `audit`, `fix` | Audits repo settings, Secret Scanning, Push Protection, Dependabot, org/repo rulesets, required CI checks, and (optionally) workflow policy across an org. `fix` remediates one repo at a time (dry-run by default; `--apply` required). |
-| **Global & Local Git Hooks** | `hooks doctor`, `hooks diff`, `hooks install-repo`, `hooks install-global` | Verifies and distributes modular global Git hooks (`~/.config/git/hooks`) that chain cleanly to per-repo `pre-commit` hooks across worktrees. `install-global` refuses AI agents and non-TTY callers (exit `6`). |
+| **Global & Local Git Hooks** | `hooks doctor`, `hooks diff`, `hooks install-repo`, `hooks install-global` | Verifies and distributes modular global Git hooks (`~/.config/git/hooks`) that chain cleanly to per-repo `pre-commit` hooks across worktrees. `install-global` refuses AI agents and non-TTY callers (exit `6`). Where Entire has wrapped a global hook, `diff` and `install-global` work on `<hook>.pre-entire` and leave Entire's wrapper in place. |
 | **Repository Bootstrapping** | `init` | Scaffolds self-contained GitHub Actions CI (`go`, `python`, `node`, `dotnet`, `generic`), `.gitignore`, optional remote creation & security verification, and local hook installation (dry-run by default). |
 | **Daily Git & PR Workflows** | `cleanup`, `branches`, `dirty`, `ignore`, `pr watch`, `pr list` | Safely returns to default branch & prunes merged branches (worktree-aware), inspects local branch age/sync, scans workspaces concurrently for dirty/stashed/unpushed repos, and waits quietly for decisive PR outcomes with prompt-injection sanitization. |
 

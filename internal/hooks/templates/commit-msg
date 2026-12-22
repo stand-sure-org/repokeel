@@ -2,9 +2,15 @@
 set -euo pipefail
 
 HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-HOOK_NAME="$(basename "$0")"
+HOOK_NAME="commit-msg"
 GIT_COMMON_DIR="$(git rev-parse --git-common-dir)"
 LOCAL_HOOK="$GIT_COMMON_DIR/hooks/$HOOK_NAME"
+# Entire may wrap this hook (it moves it to commit-msg.pre-entire and runs it with
+# ENTIRE_CHAINING_COMMIT_MSG=1, after running Entire itself). A repo-local Entire wrapper would
+# run Entire again, so run the repo hook that wrapper wraps instead.
+if [[ -n "${ENTIRE_CHAINING_COMMIT_MSG:-}" ]] && grep -q '^# Entire CLI hooks' "$LOCAL_HOOK" 2>/dev/null; then
+  LOCAL_HOOK="$LOCAL_HOOK.pre-entire"
+fi
 
 # Forward arguments and stdin directly to the repository's local hook if present
 if [[ -x "$LOCAL_HOOK" && "$(cd "$(dirname "$LOCAL_HOOK")" && pwd -P)/$(basename "$LOCAL_HOOK")" != "$HOOK_DIR/$HOOK_NAME" ]]; then
