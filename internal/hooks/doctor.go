@@ -120,7 +120,7 @@ func RunDoctor(ctx context.Context, runner execx.Runner, opts DoctorOptions) (Do
 
 	for _, target := range opts.RepoPaths {
 		for _, repoDir := range discoverRepos(target) {
-			rep.Repos = append(rep.Repos, inspectRepoHooks(ctx, git, repoDir))
+			rep.Repos = append(rep.Repos, inspectRepoHooks(ctx, git, repoDir, expectedDir, home))
 		}
 	}
 	sort.Slice(rep.Repos, func(i, j int) bool { return rep.Repos[i].Path < rep.Repos[j].Path })
@@ -209,7 +209,18 @@ func discoverRepos(root string) []string {
 	return repos
 }
 
-func inspectRepoHooks(ctx context.Context, git *gitexec.Client, repoDir string) RepoHookStatus {
+// gitRunHooks are the hook names whose repo-local copies are checked for
+// agent-ledger code. Only exact names run; renamed copies (.bak, .disabled-*)
+// are ignored.
+var gitRunHooks = []string{"pre-commit", "prepare-commit-msg", "commit-msg", "post-commit", "post-rewrite", "pre-push"}
+
+// ledgerMarkers identify agent-ledger code. The global hooks own the ledger
+// (pre-commit.d/90-ledger-add, post-commit.d/10-ledger-finalize,
+// post-rewrite.d/10-ledger-rewrite), and they defer to a repo-local copy, so
+// an old copy here keeps old behaviour (for example, a lost session id).
+var ledgerMarkers = []string{"claude-ledger", "ledger-finalize", "ledger-add", "ledger-rewrite", "agent commit ledger"}
+
+func inspectRepoHooks(ctx context.Context, git *gitexec.Client, repoDir, globalHooksDir, home string) RepoHookStatus {
 	st := RepoHookStatus{Path: repoDir}
 	if _, err := os.Stat(filepath.Join(repoDir, ".pre-commit-config.yaml")); err == nil {
 		st.HasPreCommitConfig = true
@@ -225,6 +236,25 @@ func inspectRepoHooks(ctx context.Context, git *gitexec.Client, repoDir string) 
 	}
 	if st.HasPreCommitConfig && !st.LocalPreCommitReady {
 		st.Issues = append(st.Issues, ".pre-commit-config.yaml present but .git/hooks/pre-commit not installed (run: repokeel hooks install-repo)")
+	}
+	if val, ok, _ := git.ConfigGet(ctx, repoDir, "local", "core.hooksPath"); ok && val != "" {
+		if filepath.Clean(expandTilde(val, home)) != filepath.Clean(globalHooksDir) {
+			st.Issues = append(st.Issues, "local core.hooksPath="+val+" overrides the global hooks, so they never run here; unless the project manages its own hooks (husky and the like), run: git config --local --unset core.hooksPath")
+		}
+	}
+	for _, name := range gitRunHooks {
+		hook := filepath.Join(commonDir, "hooks", name)
+		data, err := os.ReadFile(hook)
+		if err != nil {
+			continue
+		}
+		lower := strings.ToLower(string(data))
+		for _, marker := range ledgerMarkers {
+			if strings.Contains(lower, marker) {
+				st.Issues = append(st.Issues, "local hook "+name+" has its own agent-ledger code; the global ledger hooks defer to it (remove that block, or rename the file if it only does that)")
+				break
+			}
+		}
 	}
 	return st
 }

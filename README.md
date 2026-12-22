@@ -71,7 +71,9 @@ repokeel fix my-service --org your-org
 # 3. Apply fixes for that single repo
 repokeel fix my-service --org your-org --apply
 
-# 4. Check global & per-repo Git hook health
+# 4. Check global & per-repo Git hook health (per repo, also flags a local
+#    core.hooksPath that bypasses the global hooks, and repo-local hooks that
+#    still carry their own agent-ledger code)
 repokeel hooks doctor ~/repos
 
 # 5. Install canonical global hooks interactively (human terminal only)
