@@ -203,3 +203,29 @@ func TestFixAddsDeclaredCheckAndKeepsIntegrationIDs(t *testing.T) {
 		t.Fatalf("ignored check was required: %s", body)
 	}
 }
+
+func TestFixStopsOnUnreadableRuleset(t *testing.T) {
+	base := checksFixture(`[{"context": "lint", "integration_id": 15368}]`, []string{"lint", "test"})
+	auditRead := true
+	fake := &execx.FakeRunner{Handler: func(ctx context.Context, call execx.Call) (execx.Result, error) {
+		// The audit reads ruleset 21 fine; the later read inside applyRequiredChecks fails.
+		if call.Args[len(call.Args)-1] == "repos/acme-org/bridge/rulesets/21" && !auditRead {
+			return execx.Result{ExitCode: 1, Stderr: "HTTP 502"}, errors.New("exit 1")
+		}
+		if call.Args[len(call.Args)-1] == "repos/acme-org/bridge/rulesets/21" {
+			auditRead = false
+		}
+		return base.Handler(ctx, call)
+	}}
+	_, err := audit.NewAuditor(ghclient.New(fake)).ApplyFix(context.Background(),
+		audit.FixOptions{Options: bridgeOptions(), Checks: true, Apply: true}, "bridge")
+	if err == nil || !strings.Contains(err.Error(), "ruleset 21") {
+		t.Fatalf("expected an error naming ruleset 21, got %v", err)
+	}
+	for _, c := range fake.SnapshotCalls() {
+		joined := strings.Join(c.Args, " ")
+		if strings.Contains(joined, "-X POST") || strings.Contains(joined, "-X PUT") {
+			t.Fatalf("no ruleset may be written after a failed read: %v", c.Args)
+		}
+	}
+}
