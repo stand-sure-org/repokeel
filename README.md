@@ -73,7 +73,10 @@ repokeel fix my-service --org your-org --apply
 
 # 4. Check global & per-repo Git hook health (per repo, also flags a local
 #    core.hooksPath that bypasses the global hooks, and repo-local hooks that
-#    still carry their own agent-ledger code)
+#    still carry their own agent-ledger code). It also runs the spec-guard
+#    self-test for each Claude Code settings file that configures spec-guard
+#    (managed settings and ~/.claude/settings.json; override with
+#    --spec-guard-settings), for the roots those hooks guard.
 repokeel hooks doctor ~/repos
 
 # 5. Install canonical global hooks interactively (human terminal only)

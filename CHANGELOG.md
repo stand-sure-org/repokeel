@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`spec-guard` unsourced requirements**: A new `FR`/`NFR` requirement that names no source (an ID, `Q` answer, constitution rule or `source:` note, in the row or its heading) now warns, in features whose DECISION defines `D` IDs.
 - **`spec-guard` citation warnings**: Edits that newly cite an undefined `D`, `W`, `FR` or `NFR` ID, or a sibling document version later than its own, now warn (never ask), at edit time and in `--staged`.
 
+- **`hooks doctor` runs the spec-guard self-test**: For each Claude Code settings file that configures spec-guard (the managed settings and `~/.claude/settings.json` by default, or `--spec-guard-settings`), it works out the guarded roots and runs `spec-guard --self-test` for them. A failing self-test makes doctor report issues; no spec-guard hooks at all is only noted.
+
 ### Fixed
 - **`50-speckit` feature layouts**: The spec/plan/tasks sync check now also covers `.specify/specs/` and `.specify/features/` (as warnings) and accepts either filename case. Previously it only checked lowercase names under `specs/`.
 - **Template tests** no longer leave `__pycache__` in `internal/hooks/templates/`, where `go:embed` would bundle it into local builds.
