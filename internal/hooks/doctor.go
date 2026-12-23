@@ -10,6 +10,7 @@ import (
 
 	"github.com/stand-sure-org/repokeel/internal/execx"
 	"github.com/stand-sure-org/repokeel/internal/gitexec"
+	"github.com/stand-sure-org/repokeel/internal/specguard"
 )
 
 // RepoHookStatus summarizes local hook health for one repository.
@@ -32,7 +33,10 @@ type DoctorReport struct {
 	GitleaksVersion   string           `json:"gitleaks_version"`
 	GitignoreMissing  []string         `json:"gitignore_missing,omitempty"`
 	Repos             []RepoHookStatus `json:"repos,omitempty"`
-	Healthy           bool             `json:"healthy"`
+	// SpecGuard holds the spec-guard self-test for each Claude Code settings
+	// file that configures it. The CLI fills it in.
+	SpecGuard []specguard.SettingsStatus `json:"spec_guard,omitempty"`
+	Healthy   bool                       `json:"healthy"`
 }
 
 // DoctorOptions configures a `hooks doctor` run.

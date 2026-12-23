@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/stand-sure-org/repokeel/internal/hooks"
 	"github.com/stand-sure-org/repokeel/internal/output"
+	"github.com/stand-sure-org/repokeel/internal/specguard"
 )
 
 func newHooksCmd(gf *GlobalFlags) *cobra.Command {
@@ -19,7 +21,10 @@ func newHooksCmd(gf *GlobalFlags) *cobra.Command {
 	}
 
 	// hooks doctor
-	var doctorHooksDir string
+	var (
+		doctorHooksDir    string
+		specGuardSettings []string
+	)
 	doctorCmd := &cobra.Command{
 		Use:   "doctor [path...]",
 		Short: "Verify global ~/.config/git/hooks, gitleaks, global gitignore, and per-repo hook health",
@@ -31,6 +36,21 @@ func newHooksCmd(gf *GlobalFlags) *cobra.Command {
 			})
 			if err != nil {
 				return err
+			}
+			paths := specGuardSettings
+			if !cmd.Flags().Changed("spec-guard-settings") {
+				paths = append([]string(nil), specguard.ManagedSettingsPaths...)
+				if home, err := os.UserHomeDir(); err == nil {
+					paths = append(paths, filepath.Join(home, ".claude", "settings.json"))
+				}
+			}
+			if rep.SpecGuard, err = specguard.Doctor(cmd.Context(), paths, specguard.ManagedSettingsPaths); err != nil {
+				return err
+			}
+			for _, sg := range rep.SpecGuard {
+				if len(sg.Problems) > 0 {
+					rep.Healthy = false
+				}
 			}
 			if gf.JSON {
 				if err := output.WriteJSON(cmd.OutOrStdout(), rep); err != nil {
@@ -66,6 +86,7 @@ func newHooksCmd(gf *GlobalFlags) *cobra.Command {
 					}
 					_ = output.WriteMarkdownTable(w, []string{"Repo", ".pre-commit-config.yaml", "Local Hook", "Status"}, rows)
 				}
+				writeSpecGuardStatus(w, rep.SpecGuard)
 				if rep.Healthy {
 					fmt.Fprintln(w, "Status: HEALTHY")
 				} else {
@@ -79,6 +100,7 @@ func newHooksCmd(gf *GlobalFlags) *cobra.Command {
 		},
 	}
 	doctorCmd.Flags().StringVar(&doctorHooksDir, "hooks-dir", "", "Override global hooks directory (default ~/.config/git/hooks)")
+	doctorCmd.Flags().StringArrayVar(&specGuardSettings, "spec-guard-settings", nil, "Claude Code settings file whose spec-guard hooks to self-test (repeatable; default: the managed settings and ~/.claude/settings.json)")
 
 	// hooks diff
 	var diffHooksDir string
@@ -183,4 +205,27 @@ func nonEmpty(v, fallback string) string {
 		return fallback
 	}
 	return v
+}
+
+// writeSpecGuardStatus prints one line per settings file with spec-guard
+// hooks, then its problems.
+func writeSpecGuardStatus(w io.Writer, statuses []specguard.SettingsStatus) {
+	if len(statuses) == 0 {
+		fmt.Fprintln(w, "spec-guard:        not configured in any Claude Code settings file checked")
+		return
+	}
+	for _, sg := range statuses {
+		where := "anywhere"
+		if len(sg.Roots) > 0 {
+			where = strings.Join(sg.Roots, ", ")
+		}
+		result := "self-test passed"
+		if len(sg.Problems) > 0 {
+			result = fmt.Sprintf("self-test found %d problem(s)", len(sg.Problems))
+		}
+		fmt.Fprintf(w, "spec-guard:        %s (guards %s): %s\n", sg.Path, where, result)
+		for _, p := range sg.Problems {
+			fmt.Fprintf(w, "  - %s\n", p)
+		}
+	}
 }
