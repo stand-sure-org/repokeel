@@ -49,9 +49,10 @@ func ConfiguredRoots(s Settings) (roots []string, found bool) {
 
 // Doctor self-tests every settings file in paths that configures spec-guard
 // hooks, for the roots those hooks guard. Missing files and files without
-// spec-guard hooks are left out. A file that mentions spec-guard but can't be
-// read or parsed is reported with that problem.
-func Doctor(ctx context.Context, paths, managedPaths []string) ([]SettingsStatus, error) {
+// spec-guard hooks are left out. A file that can't be read is reported. A file
+// that doesn't parse is reported only if it mentions spec-guard: otherwise it is
+// some other tool's broken settings, which isn't this check's business.
+func Doctor(ctx context.Context, paths, managedPaths []string) []SettingsStatus {
 	var out []SettingsStatus
 	for _, p := range paths {
 		b, err := os.ReadFile(p) // #nosec G304 -- settings paths chosen by the caller
@@ -79,5 +80,5 @@ func Doctor(ctx context.Context, paths, managedPaths []string) ([]SettingsStatus
 		}
 		out = append(out, SettingsStatus{Path: p, Roots: roots, Problems: problems})
 	}
-	return out, nil
+	return out
 }

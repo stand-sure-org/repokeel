@@ -44,9 +44,7 @@ func newHooksCmd(gf *GlobalFlags) *cobra.Command {
 					paths = append(paths, filepath.Join(home, ".claude", "settings.json"))
 				}
 			}
-			if rep.SpecGuard, err = specguard.Doctor(cmd.Context(), paths, specguard.ManagedSettingsPaths); err != nil {
-				return err
-			}
+			rep.SpecGuard = specguard.Doctor(cmd.Context(), paths, specguard.ManagedSettingsPaths)
 			for _, sg := range rep.SpecGuard {
 				if len(sg.Problems) > 0 {
 					rep.Healthy = false

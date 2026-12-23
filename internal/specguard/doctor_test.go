@@ -40,10 +40,7 @@ func TestDoctorChecksEachConfiguredFile(t *testing.T) {
 	unrelated := writeFile(t, t.TempDir(), "settings.json", `{"hooks":{}}`)
 	missing := filepath.Join(t.TempDir(), "none.json")
 
-	got, err := specguard.Doctor(context.Background(), []string{good, broken, unrelated, missing}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	got := specguard.Doctor(context.Background(), []string{good, broken, unrelated, missing}, nil)
 	if len(got) != 2 {
 		t.Fatalf("want 2 checked files (the ones with spec-guard hooks), got %+v", got)
 	}
@@ -57,10 +54,7 @@ func TestDoctorChecksEachConfiguredFile(t *testing.T) {
 
 func TestDoctorUnreadableSettingsIsAProblem(t *testing.T) {
 	bad := writeFile(t, t.TempDir(), "settings.json", `{"hooks": "spec-guard"`)
-	got, err := specguard.Doctor(context.Background(), []string{bad}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	got := specguard.Doctor(context.Background(), []string{bad}, nil)
 	if len(got) != 1 || len(got[0].Problems) == 0 {
 		t.Fatalf("an unparsable settings file must be reported, got %+v", got)
 	}
