@@ -112,3 +112,25 @@ func TestDoctorIgnoresHooksWithoutLedgerCode(t *testing.T) {
 		t.Fatalf("expected no issues, got %v", st.Issues)
 	}
 }
+
+func TestDoctor_flags_entire_clone_that_signs_checkpoints(t *testing.T) {
+	repo := doctorRepo(t)
+	if err := os.MkdirAll(filepath.Join(repo, ".entire"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	local := filepath.Join(repo, ".entire", "settings.local.json")
+	if err := os.WriteFile(local, []byte(`{"enabled":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st := runRepoDoctor(t, doctorRunner(""), repo, t.TempDir())
+	if !hasIssue(st, "sign_checkpoint_commits") || !hasIssue(st, "repokeel hooks fix-entire") {
+		t.Fatalf("expected a signing issue, got %v", st.Issues)
+	}
+
+	if err := os.WriteFile(local, []byte(`{"enabled":true,"sign_checkpoint_commits":false}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if st := runRepoDoctor(t, doctorRunner(""), repo, t.TempDir()); hasIssue(st, "sign_checkpoint_commits") {
+		t.Fatalf("unexpected issue: %v", st.Issues)
+	}
+}

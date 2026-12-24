@@ -157,6 +157,54 @@ func newHooksCmd(gf *GlobalFlags) *cobra.Command {
 	}
 	installRepoCmd.Flags().StringSliceVar(&hookTypes, "hook-type", []string{"pre-commit", "post-commit", "post-rewrite"}, "Hook types to install")
 
+	// hooks fix-entire
+	var fixEntireApply bool
+	fixEntireCmd := &cobra.Command{
+		Use:   "fix-entire [path...]",
+		Short: "Turn off Entire checkpoint signing in local clones (dry-run by default)",
+		Long: `Sets sign_checkpoint_commits=false in each Entire-enabled clone's untracked
+.entire/settings.local.json. Signed checkpoint commits run gitsign, which hangs
+waiting for a login under launchd. The checkpoint repository itself is left
+alone, and so are clones without Entire. Paths are repos or directories of
+repos (default: the current directory). Run it after 'entire enable'.`,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			paths := args
+			if len(paths) == 0 {
+				paths = []string{"."}
+			}
+			res, err := hooks.FixEntireInRepos(cmd.Context(), nil, paths, fixEntireApply)
+			if gf.JSON {
+				if jerr := output.WriteJSON(cmd.OutOrStdout(), res); jerr != nil {
+					return jerr
+				}
+				return err
+			}
+			w := cmd.OutOrStdout()
+			fixed := 0
+			for _, r := range res {
+				switch {
+				case r.Err != "":
+					fmt.Fprintf(w, "  [error]   %s: %s\n", r.Path, r.Err)
+				case r.Changed && fixEntireApply:
+					fixed++
+					fmt.Fprintf(w, "  [fixed]   %s: set sign_checkpoint_commits=false\n", r.Path)
+				case r.Changed:
+					fixed++
+					fmt.Fprintf(w, "  [dry-run] %s: would set sign_checkpoint_commits=false\n", r.Path)
+				case r.CheckpointRepo:
+					fmt.Fprintf(w, "  [skip]    %s: checkpoint repo, may sign\n", r.Path)
+				}
+			}
+			if fixed == 0 && err == nil {
+				fmt.Fprintf(w, "nothing to fix (%d Entire clone(s) checked)\n", len(res))
+			} else if !fixEntireApply && fixed > 0 {
+				fmt.Fprintln(w, "re-run with --apply to write")
+			}
+			return err
+		},
+	}
+	fixEntireCmd.Flags().BoolVar(&fixEntireApply, "apply", false, "Write the change (default is a dry run)")
+
 	// hooks install-global
 	var (
 		installHooksDir string
@@ -194,7 +242,7 @@ func newHooksCmd(gf *GlobalFlags) *cobra.Command {
 	installGlobalCmd.Flags().BoolVar(&printCmds, "print-commands", false, "Print diff and human install instructions without writing")
 	installGlobalCmd.Flags().BoolVar(&dryRun, "dry-run", false, "Preview changes without writing")
 
-	hooksCmd.AddCommand(doctorCmd, diffCmd, installRepoCmd, installGlobalCmd)
+	hooksCmd.AddCommand(doctorCmd, diffCmd, installRepoCmd, fixEntireCmd, installGlobalCmd)
 	return hooksCmd
 }
 

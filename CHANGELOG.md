@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`hooks doctor` runs the spec-guard self-test**: For each Claude Code settings file that configures spec-guard (the managed settings and `~/.claude/settings.json` by default, or `--spec-guard-settings`), it works out the guarded roots and runs `spec-guard --self-test` for them. A failing self-test makes doctor report issues; no spec-guard hooks at all is only noted.
 
+- **`hooks fix-entire` and an Entire signing check in `hooks doctor`**: Doctor flags an Entire-enabled clone whose effective `sign_checkpoint_commits` (local settings over the tracked ones) is not false, since signed checkpoint commits wait on gitsign under launchd. `fix-entire [path...] --apply` writes `false` to the clone's untracked `.entire/settings.local.json`, keeping its other keys and mode; it skips the checkpoint repository and clones without Entire, and never edits the tracked `settings.json`.
+
 ### Fixed
 - **`50-speckit` feature layouts**: The spec/plan/tasks sync check now also covers `.specify/specs/` and `.specify/features/` (as warnings) and accepts either filename case. Previously it only checked lowercase names under `specs/`.
 - **Template tests** no longer leave `__pycache__` in `internal/hooks/templates/`, where `go:embed` would bundle it into local builds.

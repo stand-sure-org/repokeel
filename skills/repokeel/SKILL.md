@@ -18,6 +18,7 @@ Single-binary Go CLI for GitHub repository governance, security posture, central
 - `repokeel hooks doctor [path...] [--json]` — Verify `core.hooksPath`, canonical hook drift, `gitleaks`, global gitignore, and per-repo `.pre-commit-config.yaml` installation.
 - `repokeel hooks diff [--json]` — Read-only unified diff between canonical embedded hooks and `~/.config/git/hooks`.
 - `repokeel hooks install-repo [path]` — Install per-repo `pre-commit` hooks cleanly alongside global `core.hooksPath`.
+- `repokeel hooks fix-entire [path...] [--apply]` — After `entire enable`, turn off checkpoint-commit signing in each Entire clone's untracked `.entire/settings.local.json` (dry-run by default; the checkpoint repo is left alone).
 - `repokeel hooks install-global --print-commands` — Preview global hook changes. **Agents cannot write `~/.config/git/hooks`**; `install-global` without `--print-commands`/`--dry-run` exits `6` in agent or non-TTY environments.
 
 ### Repository Bootstrap

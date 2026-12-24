@@ -246,6 +246,12 @@ func inspectRepoHooks(ctx context.Context, git *gitexec.Client, repoDir, globalH
 			st.Issues = append(st.Issues, "local core.hooksPath="+val+" overrides the global hooks, so they never run here; unless the project manages its own hooks (husky and the like), run: git config --local --unset core.hooksPath")
 		}
 	}
+	originURL, _, _ := git.ConfigGet(ctx, repoDir, "local", "remote.origin.url")
+	if es := CheckEntireSigning(repoDir, originURL); es.Err != "" {
+		st.Issues = append(st.Issues, "Entire settings unreadable: "+es.Err)
+	} else if es.NeedsFix {
+		st.Issues = append(st.Issues, "Entire signs checkpoint commits here (sign_checkpoint_commits is not false), so imports hang on gitsign under launchd; only the checkpoint repo may sign (run: repokeel hooks fix-entire --apply "+repoDir+")")
+	}
 	for _, name := range gitRunHooks {
 		hook := filepath.Join(commonDir, "hooks", name)
 		data, err := os.ReadFile(hook)
