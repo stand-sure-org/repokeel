@@ -141,3 +141,25 @@ func TestLoadAuditReposRejectsConflicts(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadHooksSkipRepos(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.yaml")
+	write := func(entry string) {
+		t.Helper()
+		if err := os.WriteFile(p, []byte("hooks:\n  skip_repos: ["+entry+"]\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`"upstream/vendored"`)
+	cfg, err := Load(p, true)
+	if err != nil || len(cfg.Hooks.SkipRepos) != 1 || cfg.Hooks.SkipRepos[0] != "upstream/vendored" {
+		t.Fatalf("SkipRepos=%v err=%v", cfg.Hooks.SkipRepos, err)
+	}
+	// A bare name or a URL would never match, so the repo would quietly not be skipped.
+	for _, bad := range []string{`"vendored"`, `"https://github.com/upstream/vendored"`, `"upstream/"`} {
+		write(bad)
+		if _, err := Load(p, true); err == nil {
+			t.Errorf("%s: want an error", bad)
+		}
+	}
+}

@@ -33,6 +33,7 @@ func newHooksCmd(gf *GlobalFlags) *cobra.Command {
 				GlobalHooksDir:         doctorHooksDir,
 				ExtraGitignorePatterns: gf.Config.Hooks.ExtraGitignore,
 				RepoPaths:              args,
+				SkipRepos:              gf.Config.Hooks.SkipRepos,
 			})
 			if err != nil {
 				return err
@@ -83,6 +84,9 @@ func newHooksCmd(gf *GlobalFlags) *cobra.Command {
 						rows = append(rows, []string{r.Path, fmt.Sprintf("%v", r.HasPreCommitConfig), fmt.Sprintf("%v", r.LocalPreCommitReady), status})
 					}
 					_ = output.WriteMarkdownTable(w, []string{"Repo", ".pre-commit-config.yaml", "Local Hook", "Status"}, rows)
+				}
+				if len(rep.SkippedRepos) > 0 {
+					fmt.Fprintf(w, "Skipped (hooks.skip_repos): %s\n", strings.Join(rep.SkippedRepos, ", "))
 				}
 				writeSpecGuardStatus(w, rep.SpecGuard)
 				if rep.Healthy {
@@ -166,13 +170,14 @@ func newHooksCmd(gf *GlobalFlags) *cobra.Command {
 .entire/settings.local.json. Signed checkpoint commits run gitsign, which hangs
 waiting for a login under launchd. The checkpoint repository itself is left
 alone, and so are clones without Entire. Paths are repos or directories of
-repos (default: the current directory). Run it after 'entire enable'.`,
+repos (default: the current directory); a directory scan leaves out origins in
+the config's hooks.skip_repos, and a repo named directly is always done. Run it after 'entire enable'.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			paths := args
 			if len(paths) == 0 {
 				paths = []string{"."}
 			}
-			res, err := hooks.FixEntireInRepos(cmd.Context(), nil, paths, fixEntireApply)
+			res, err := hooks.FixEntireInRepos(cmd.Context(), nil, paths, gf.Config.Hooks.SkipRepos, fixEntireApply)
 			if gf.JSON {
 				if jerr := output.WriteJSON(cmd.OutOrStdout(), res); jerr != nil {
 					return jerr
@@ -180,8 +185,13 @@ repos (default: the current directory). Run it after 'entire enable'.`,
 				return err
 			}
 			w := cmd.OutOrStdout()
-			fixed := 0
+			fixed, checked := 0, 0
 			for _, r := range res {
+				if r.Skipped {
+					fmt.Fprintf(w, "  [skip]    %s: in hooks.skip_repos\n", r.Path)
+					continue
+				}
+				checked++
 				switch {
 				case r.Err != "":
 					fmt.Fprintf(w, "  [error]   %s: %s\n", r.Path, r.Err)
@@ -196,7 +206,7 @@ repos (default: the current directory). Run it after 'entire enable'.`,
 				}
 			}
 			if fixed == 0 && err == nil {
-				fmt.Fprintf(w, "nothing to fix (%d Entire clone(s) checked)\n", len(res))
+				fmt.Fprintf(w, "nothing to fix (%d Entire clone(s) checked)\n", checked)
 			} else if !fixEntireApply && fixed > 0 {
 				fmt.Fprintln(w, "re-run with --apply to write")
 			}

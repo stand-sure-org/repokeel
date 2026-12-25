@@ -197,7 +197,7 @@ func TestFixEntireInRepos_reports_each_repo_once(t *testing.T) {
 	if err := os.Symlink(filepath.Dir(repo), link); err != nil {
 		t.Fatal(err)
 	}
-	res, err := hooks.FixEntireInRepos(context.Background(), &execx.FakeRunner{}, []string{filepath.Dir(repo), link, repo}, false)
+	res, err := hooks.FixEntireInRepos(context.Background(), &execx.FakeRunner{}, []string{filepath.Dir(repo), link, repo}, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
