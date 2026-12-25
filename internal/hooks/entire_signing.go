@@ -183,33 +183,33 @@ func FixEntireSigning(repoDir, originURL string, apply bool) (EntireSigning, boo
 type EntireFixResult struct {
 	EntireSigning
 	Changed bool `json:"changed"`
+	// Skipped means a folder scan left the repo out, so it was not checked.
+	Skipped bool `json:"skipped,omitempty"`
 }
 
 // FixEntireInRepos runs FixEntireSigning on every repo found under paths (a
-// repo, or a directory of repos, as `hooks doctor` takes them). It returns
-// only Entire-enabled repos.
-func FixEntireInRepos(ctx context.Context, runner execx.Runner, paths []string, apply bool) ([]EntireFixResult, error) {
+// repo, or a directory of repos, as `hooks doctor` takes them). Folder scans
+// leave out origins in skipRepos. It returns Entire-enabled repos and skipped
+// ones.
+func FixEntireInRepos(ctx context.Context, runner execx.Runner, paths, skipRepos []string, apply bool) ([]EntireFixResult, error) {
 	if runner == nil {
 		runner = execx.OSRunner{}
 	}
 	git := gitexec.New(runner)
 	var out []EntireFixResult
 	var errs []error
-	seen := map[string]bool{}
-	for _, target := range paths {
-		for _, repoDir := range discoverRepos(target) {
-			if seen[repoDir] {
-				continue
-			}
-			seen[repoDir] = true
-			originURL, _, _ := git.ConfigGet(ctx, repoDir, "local", "remote.origin.url")
-			st, changed, err := FixEntireSigning(repoDir, originURL, apply)
-			if err != nil {
-				errs = append(errs, fmt.Errorf("%s: %w", repoDir, err))
-			}
-			if st.Enabled || st.Err != "" {
-				out = append(out, EntireFixResult{EntireSigning: st, Changed: changed})
-			}
+	repoDirs, skipped := repoTargets(ctx, git, paths, skipRepos)
+	for _, repoDir := range skipped {
+		out = append(out, EntireFixResult{EntireSigning: EntireSigning{Path: repoDir}, Skipped: true})
+	}
+	for _, repoDir := range repoDirs {
+		originURL, _, _ := git.ConfigGet(ctx, repoDir, "local", "remote.origin.url")
+		st, changed, err := FixEntireSigning(repoDir, originURL, apply)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", repoDir, err))
+		}
+		if st.Enabled || st.Err != "" {
+			out = append(out, EntireFixResult{EntireSigning: st, Changed: changed})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })

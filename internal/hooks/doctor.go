@@ -33,6 +33,8 @@ type DoctorReport struct {
 	GitleaksVersion   string           `json:"gitleaks_version"`
 	GitignoreMissing  []string         `json:"gitignore_missing,omitempty"`
 	Repos             []RepoHookStatus `json:"repos,omitempty"`
+	// SkippedRepos are clones a folder scan left out because of SkipRepos.
+	SkippedRepos []string `json:"skipped_repos,omitempty"`
 	// SpecGuard holds the spec-guard self-test for each Claude Code settings
 	// file that configures it. The CLI fills it in.
 	SpecGuard []specguard.SettingsStatus `json:"spec_guard,omitempty"`
@@ -46,6 +48,9 @@ type DoctorOptions struct {
 	GitignoreGlobal        string
 	ExtraGitignorePatterns []string
 	RepoPaths              []string
+	// SkipRepos lists owner/repo origins (case-insensitive) that folder scans
+	// leave out. A repo named directly in RepoPaths is still checked.
+	SkipRepos []string
 }
 
 var expectedGitignorePatterns = []string{
@@ -122,11 +127,12 @@ func RunDoctor(ctx context.Context, runner execx.Runner, opts DoctorOptions) (Do
 	patterns = append(patterns, opts.ExtraGitignorePatterns...)
 	rep.GitignoreMissing = checkGitignoreGlobal(gitignorePath, patterns)
 
-	for _, target := range opts.RepoPaths {
-		for _, repoDir := range discoverRepos(target) {
-			rep.Repos = append(rep.Repos, inspectRepoHooks(ctx, git, repoDir, expectedDir, home))
-		}
+	repoDirs, skipped := repoTargets(ctx, git, opts.RepoPaths, opts.SkipRepos)
+	for _, repoDir := range repoDirs {
+		rep.Repos = append(rep.Repos, inspectRepoHooks(ctx, git, repoDir, expectedDir, home))
 	}
+	sort.Strings(skipped)
+	rep.SkippedRepos = skipped
 	sort.Slice(rep.Repos, func(i, j int) bool { return rep.Repos[i].Path < rep.Repos[j].Path })
 
 	repoIssues := false
@@ -162,6 +168,11 @@ func expandTilde(p, home string) string {
 func fileExists(p string) bool {
 	fi, err := os.Stat(p)
 	return err == nil && !fi.IsDir()
+}
+
+func pathExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
 }
 
 func checkGitignoreGlobal(path string, patterns []string) []string {

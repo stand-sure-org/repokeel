@@ -60,6 +60,10 @@ type WorkflowPolicyConfig struct {
 // HooksConfig holds optional global hook verification defaults.
 type HooksConfig struct {
 	ExtraGitignore []string `yaml:"extra_gitignore" json:"extra_gitignore,omitempty"`
+	// SkipRepos lists owner/repo origins (case-insensitive) that `hooks doctor`
+	// and `hooks fix-entire` leave out when they scan a folder, such as clones of
+	// other people's projects. A repo named directly is still handled.
+	SkipRepos []string `yaml:"skip_repos" json:"skip_repos,omitempty"`
 }
 
 // PRConfig holds optional pull request watcher defaults.
@@ -117,7 +121,22 @@ func Load(path string, explicit bool) (Config, error) {
 	if err := cfg.Audit.validateRepos(); err != nil {
 		return Config{}, fmt.Errorf("config %s: %w", path, err)
 	}
+	if err := cfg.Hooks.validateSkipRepos(); err != nil {
+		return Config{}, fmt.Errorf("config %s: %w", path, err)
+	}
 	return cfg, nil
+}
+
+// validateSkipRepos rejects entries that are not owner/repo. They would never
+// match an origin, so the repo would quietly not be skipped.
+func (h HooksConfig) validateSkipRepos() error {
+	for _, name := range h.SkipRepos {
+		owner, repo, ok := strings.Cut(strings.TrimSpace(name), "/")
+		if !ok || owner == "" || repo == "" || strings.ContainsAny(owner+repo, "/:") {
+			return fmt.Errorf("hooks.skip_repos: %q is not owner/repo", name)
+		}
+	}
+	return nil
 }
 
 // validateRepos rejects audit.repos entries that both require and ignore a check,
