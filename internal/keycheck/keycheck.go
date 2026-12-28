@@ -103,13 +103,20 @@ type Checker struct {
 func (c Checker) Check(ctx context.Context, name string, paid bool) Result {
 	res := Result{Secret: name}
 	key, source, fnoxMessage := c.readKey(ctx, name)
+	// Kept even when the environment had a key: that key may be a stale one hiding an fnox failure.
+	res.FnoxMessage = fnoxMessage
 	if key == "" {
-		res.FnoxMessage = fnoxMessage
 		return res.finish(CauseMissing)
 	}
 	res.Source = source
 	if len(key) >= minKeyForHint {
 		res.KeyEnding = key[len(key)-4:]
+	}
+
+	if strings.ContainsFunc(key, func(r rune) bool { return r <= ' ' || r > '~' }) {
+		res = res.finish(CauseRejected)
+		res.Text = "The stored value can't be a key: it contains a line break, space or other invalid character. It was not sent."
+		return res
 	}
 
 	r := c.call(ctx, key, http.MethodGet, "/v1/models?limit=1", nil)
@@ -127,6 +134,7 @@ func (c Checker) Check(ctx context.Context, name string, paid bool) Result {
 		return res.finish(CauseOther)
 	}
 
+	// Assumes the first listed model accepts token counts; one that doesn't would show as "other".
 	// Listing models works even when a usage limit blocks everything else; counting tokens does not.
 	ask := map[string]any{
 		"model":    models.Data[0].ID,

@@ -124,7 +124,7 @@ func TestKeySources(t *testing.T) {
 	broken := fnox("", "secret not found\nmore", errors.New("exit 1"))
 
 	res := Checker{Runner: broken, Getenv: func(string) string { return fakeKey }, BaseURL: srv.URL}.Check(context.Background(), "MY_KEY", false)
-	if res.Cause != CauseOK || res.Source != "environment" {
+	if res.Cause != CauseOK || res.Source != "environment" || res.FnoxMessage != "secret not found" {
 		t.Fatalf("environment fallback: %+v", res)
 	}
 	if got := broken.SnapshotCalls()[0]; got.Name != "fnox" || strings.Join(got.Args, " ") != "get MY_KEY" {
@@ -146,13 +146,23 @@ func TestShortKeyShowsNoEnding(t *testing.T) {
 	}
 }
 
-func TestNetworkAndHeaderErrorsAreUnavailableAndDoNotLeak(t *testing.T) {
+func TestNetworkErrorIsUnavailableAndDoesNotLeak(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
 	srv.Close()
-	for name, key := range map[string]string{"server down": fakeKey, "key with a newline inside": fakeKey[:20] + "\n" + fakeKey[20:]} {
+	res := Checker{Runner: fnox(fakeKey, "", nil), BaseURL: srv.URL}.Check(context.Background(), "MY_KEY", false)
+	if res.Cause != CauseUnavailable || res.APIMessage == "" {
+		t.Fatalf("got %+v", res)
+	}
+	mustNotLeak(t, res)
+}
+
+func TestMalformedKeyIsRejectedWithoutBeingSent(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("a malformed key was sent") }))
+	defer srv.Close()
+	for name, sep := range map[string]string{"line break": "\n", "space": " ", "tab": "\t", "control": "\x01", "not ASCII": "\u00e9"} {
 		t.Run(name, func(t *testing.T) {
-			res := Checker{Runner: fnox(key, "", nil), BaseURL: srv.URL}.Check(context.Background(), "MY_KEY", false)
-			if res.Cause != CauseUnavailable || res.APIMessage == "" {
+			res := Checker{Runner: fnox(fakeKey[:20]+sep+fakeKey[20:], "", nil), BaseURL: srv.URL}.Check(context.Background(), "MY_KEY", false)
+			if res.Cause != CauseRejected || !strings.Contains(res.Text, "not sent") {
 				t.Fatalf("got %+v", res)
 			}
 			mustNotLeak(t, res)
