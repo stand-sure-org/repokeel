@@ -192,6 +192,7 @@ sudo install -o root -g wheel -m 755 ./my-post-merge-script /etc/repokeel/on-mer
 - `pre-commit.d/50-speckit` — optional Spec Kit artifact sync & safe-config guard (no-op outside Spec Kit repos); out-of-sync features block under `specs/` and only warn under `.specify/specs/` and `.specify/features/`
 - `pre-commit.d/52-spec-guard` — opt-in warning when staged changes reword Spec Kit rules or witnesses, or mark work done without evidence (see [Spec Guard](#spec-guard-claude-code-hook))
 - `pre-commit.d/60-ci-and-test-audit` — warns on CI/guardrail edits and newly skipped tests
+- `pre-commit.d/90-ledger-add`, `post-commit.d/10-ledger-finalize` and `post-rewrite.d/10-ledger-rewrite` — record agent commits in `.git/agent-ledger/chains.json` (no-op unless `~/.claude/scripts/claude-ledger` exists; opt out per repository with `git config --local hooks.ledger false`)
 - `pre-push.d/10-no-force-push-default` — prevents force-pushing or deleting the default branch
 
 ---

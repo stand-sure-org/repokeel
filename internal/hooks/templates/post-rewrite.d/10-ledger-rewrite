@@ -70,6 +70,14 @@ def compute_entry_hash(entry, previous_hash):
     )
     return "sha256:" + hashlib.sha256(content.encode()).hexdigest()
 
+def is_valid(chain):
+    previous_hash = chain.get("started_at", "")
+    for entry in chain.get("entries", []):
+        if entry.get("entry_hash") != compute_entry_hash(entry, previous_hash):
+            return False
+        previous_hash = entry["entry_hash"]
+    return True
+
 try:
     lf = os.environ["LEDGER_FILE"]
     mapping = {}
@@ -91,6 +99,7 @@ try:
         previous_hash = chain.get("started_at", "")
         entries = chain.get("entries", [])
         chain_updated = False
+        was_valid = is_valid(chain)
 
         for entry in entries:
             old_sha = entry.get("commit_sha")
@@ -98,7 +107,9 @@ try:
                 entry["commit_sha"] = mapping[old_sha]
                 updated_count += 1
                 chain_updated = True
-            if chain_updated:
+            # Rehash everything after a change, unless the chain already failed verification:
+            # that would hide the failure.
+            if old_sha in mapping or (chain_updated and was_valid):
                 entry["entry_hash"] = compute_entry_hash(entry, previous_hash)
                 chain["chain_hash"] = entry["entry_hash"]
             previous_hash = entry["entry_hash"]

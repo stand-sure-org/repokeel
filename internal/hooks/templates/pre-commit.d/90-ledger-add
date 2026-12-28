@@ -111,9 +111,14 @@ fi
 
 PARENT_SHA="$(git rev-parse HEAD 2>/dev/null || true)"
 
+# Reuse the pending entry of an earlier, refused attempt at this same commit: same parent and
+# same files. Files alone are not enough: an old entry that was never finalized would swallow
+# every later commit to those files.
+STAGED_FILES_CSV="$(printf '%s' "$STAGED_FILES" | tr '\n' ',' | sed 's/,$//')"
 HAS_PENDING="$(LEDGER_FILE="$LEDGER_FILE" \
   CHAIN_SESSION_ID="$SESSION_ID" \
-  CHAIN_STAGED_FILES="$STAGED_FILES" \
+  CHAIN_PARENT_SHA="${PARENT_SHA:-HEAD}" \
+  CHAIN_STAGED_FILES="$STAGED_FILES_CSV" \
   python3 - <<'PYEOF'
 import json, os, sys
 try:
@@ -124,9 +129,13 @@ try:
     with open(lf) as f:
         ledger = json.load(f)
     chain = ledger.get("chains", {}).get(os.environ["CHAIN_SESSION_ID"], {})
-    staged = {l for l in os.environ["CHAIN_STAGED_FILES"].splitlines() if l}
+    parent = os.environ["CHAIN_PARENT_SHA"]
+    # Split the way claude-ledger add does, so that the two lists compare equal.
+    staged = {f.strip() for f in os.environ["CHAIN_STAGED_FILES"].split(",") if f.strip()}
     for entry in chain.get("entries", []):
-        if entry.get("commit_sha") == "pending" and set(entry.get("files", [])) == staged:
+        if (entry.get("commit_sha") == "pending"
+                and entry.get("parent_sha") == parent
+                and set(entry.get("files", [])) == staged):
             print("yes")
             sys.exit(0)
     print("no")
@@ -136,6 +145,8 @@ PYEOF
 )"
 
 if [[ "$HAS_PENDING" == "yes" ]]; then
+  # ledger-finalize needs the session for a reused entry too.
+  printf 'AGENT_SESSION_ID=%s\n' "$SESSION_ID" > "${GIT_DIR}/ledger-session-id.env"
   exit 0
 fi
 
@@ -147,7 +158,6 @@ else
 fi
 
 INSTRUCTION_HASH="sha256:$(printf '%s' "$INSTRUCTION" | (sha256sum 2>/dev/null || shasum -a 256) | cut -d' ' -f1)"
-STAGED_FILES_CSV="$(printf '%s' "$STAGED_FILES" | tr '\n' ',' | sed 's/,$//')"
 
 "$LEDGER_CLI" add \
   --session "$SESSION_ID" \

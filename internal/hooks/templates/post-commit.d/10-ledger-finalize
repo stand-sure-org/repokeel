@@ -88,7 +88,29 @@ if [[ ! "$COMMIT_MSG" =~ ^Seal\ agent\ work: ]]; then
   INSERTIONS="${INSERTIONS:-0}"
   DELETIONS="${DELETIONS:-0}"
 
+  # What ledger-add recorded for this commit: its parent and the staged files. After an amend
+  # that parent is the commit that was replaced, which is HEAD's previous position.
+  changed_since() {
+    git diff --name-only --diff-filter=ACM "$1" HEAD 2>/dev/null | grep -v '^\.claude/ledger/' | tr '\n' ',' || true
+  }
+  PARENT_SHA="$(git rev-parse --verify --quiet 'HEAD^1' || true)"
+  if [[ -n "$PARENT_SHA" ]]; then
+    PARENT_FILES="$(changed_since "$PARENT_SHA")"
+  else
+    PARENT_SHA="HEAD" # what ledger-add records for a first commit
+    PARENT_FILES="$(changed_since "$(git hash-object -t tree /dev/null)")"
+  fi
+  REPLACED_SHA="$(git rev-parse --verify --quiet 'HEAD@{1}' 2>/dev/null || true)"
+  REPLACED_FILES=""
+  if [[ -n "$REPLACED_SHA" && "$REPLACED_SHA" != "$PARENT_SHA" ]]; then
+    REPLACED_FILES="$(changed_since "$REPLACED_SHA")"
+  fi
+
   LEDGER_FILE="$LEDGER_FILE" \
+  LEDGER_PARENT_SHA="$PARENT_SHA" \
+  LEDGER_PARENT_FILES="$PARENT_FILES" \
+  LEDGER_REPLACED_SHA="$REPLACED_SHA" \
+  LEDGER_REPLACED_FILES="$REPLACED_FILES" \
   CHAIN_SESSION_ID="$AGENT_SESSION_ID" \
   CHAIN_COMMIT_SHA="$COMMIT_SHA" \
   LEDGER_INSERTIONS="$INSERTIONS" \
@@ -108,6 +130,30 @@ def compute_entry_hash(entry, previous_hash):
     )
     return "sha256:" + hashlib.sha256(content.encode()).hexdigest()
 
+def is_valid(chain):
+    previous_hash = chain.get("started_at", "")
+    for entry in chain.get("entries", []):
+        if entry.get("entry_hash") != compute_entry_hash(entry, previous_hash):
+            return False
+        previous_hash = entry["entry_hash"]
+    return True
+
+def find_entry(entries, bases):
+    """Index of the pending entry for this commit, or None.
+
+    bases maps a possible parent to the files changed since it. An entry with exactly those
+    files wins; otherwise a later hook may have staged more files, so a subset will do. An entry
+    with another parent belongs to another commit and stays pending.
+    """
+    pending = [i for i, e in enumerate(entries)
+               if e.get("commit_sha") == "pending" and e.get("parent_sha") in bases]
+    for matches in (set.__eq__, set.issubset):
+        for i in reversed(pending):
+            files = set(entries[i].get("files", []))
+            if files and matches(files, bases[entries[i]["parent_sha"]]):
+                return i
+    return None
+
 try:
     lf = os.environ["LEDGER_FILE"]
     session_id = os.environ["CHAIN_SESSION_ID"]
@@ -121,29 +167,41 @@ try:
     chain = ledger.get("chains", {}).get(session_id, {})
     entries = chain.get("entries", [])
 
-    updated = False
-    for i in range(len(entries) - 1, -1, -1):
-        entry = entries[i]
-        if entry.get("commit_sha") == "pending":
-            entry["commit_sha"] = commit_sha
-            entry["diff_stat"] = {"insertions": insertions, "deletions": deletions}
+    def split(name):
+        # Split the way claude-ledger add does, so that the two lists compare equal.
+        return {f.strip() for f in os.environ.get(name, "").split(",") if f.strip()}
 
-            real_instr = os.environ.get("LEDGER_REAL_INSTRUCTION", "")
-            real_hash = os.environ.get("LEDGER_REAL_INSTRUCTION_HASH", "")
-            if real_instr and entry.get("instruction_summary") != real_instr:
-                entry["instruction_summary_precommit"] = entry.get("instruction_summary")
-                entry["instruction_hash_precommit"] = entry.get("instruction_hash")
-                entry["instruction_corrected_at"] = "post-commit"
-            if real_instr:
-                entry["instruction_summary"] = real_instr
-            if real_hash:
-                entry["instruction_hash"] = real_hash
+    bases = {os.environ["LEDGER_PARENT_SHA"]: split("LEDGER_PARENT_FILES")}
+    replaced = os.environ.get("LEDGER_REPLACED_SHA")
+    if replaced:
+        bases.setdefault(replaced, split("LEDGER_REPLACED_FILES"))
 
-            previous_hash = entries[i - 1]["entry_hash"] if i > 0 else chain["started_at"]
-            entry["entry_hash"] = compute_entry_hash(entry, previous_hash)
-            chain["chain_hash"] = entry["entry_hash"]
-            updated = True
-            break
+    # A sealed chain is signed for as it stands.
+    found = None if chain.get("sealed") else find_entry(entries, bases)
+    updated = found is not None
+    if updated:
+        was_valid = is_valid(chain)
+        entry = entries[found]
+        entry["commit_sha"] = commit_sha
+        entry["diff_stat"] = {"insertions": insertions, "deletions": deletions}
+
+        real_instr = os.environ.get("LEDGER_REAL_INSTRUCTION", "")
+        real_hash = os.environ.get("LEDGER_REAL_INSTRUCTION_HASH", "")
+        if real_instr and entry.get("instruction_summary") != real_instr:
+            entry["instruction_summary_precommit"] = entry.get("instruction_summary")
+            entry["instruction_hash_precommit"] = entry.get("instruction_hash")
+            entry["instruction_corrected_at"] = "post-commit"
+        if real_instr:
+            entry["instruction_summary"] = real_instr
+        if real_hash:
+            entry["instruction_hash"] = real_hash
+
+        # Each hash covers the one before it, so later entries need new hashes too. Not in a
+        # chain that already failed verification: that would hide the failure.
+        previous_hash = entries[found - 1]["entry_hash"] if found > 0 else chain["started_at"]
+        for later in entries[found:] if was_valid else [entry]:
+            later["entry_hash"] = previous_hash = compute_entry_hash(later, previous_hash)
+        chain["chain_hash"] = entries[-1]["entry_hash"]
 
     if updated:
         parent = os.path.dirname(os.path.abspath(lf))
