@@ -3,7 +3,7 @@ package output
 import "errors"
 
 // Canonical exit codes across standard repokeel subcommands.
-// Note: `pr watch` uses its own outcome-coded exit table (0-9).
+// Note: `pr watch` and `keycheck` use their own outcome-coded exit tables (0-9).
 const (
 	ExitOK            = 0 // Clean / success
 	ExitDriftOrFailed = 1 // Drift detected (--fail-on-drift) or operational failure

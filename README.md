@@ -17,6 +17,7 @@
 | **Global & Local Git Hooks** | `hooks doctor`, `hooks diff`, `hooks install-repo`, `hooks fix-entire`, `hooks install-global` | Verifies and distributes modular global Git hooks (`~/.config/git/hooks`) that chain cleanly to per-repo `pre-commit` hooks across worktrees. `install-global` refuses AI agents and non-TTY callers (exit `6`). Where Entire has wrapped a global hook, `diff` and `install-global` work on `<hook>.pre-entire` and leave Entire's wrapper in place. `doctor <path>` flags Entire clones that sign checkpoint commits (gitsign hangs under launchd); `fix-entire [path...] --apply` sets `sign_checkpoint_commits=false` in their untracked `.entire/settings.local.json`, sparing the checkpoint repo. Folder scans by both leave out origins in `hooks.skip_repos`. |
 | **Repository Bootstrapping** | `init` | Scaffolds self-contained GitHub Actions CI (`go`, `python`, `node`, `dotnet`, `generic`), `.gitignore`, optional remote creation & security verification, and local hook installation (dry-run by default). |
 | **Daily Git & PR Workflows** | `cleanup`, `branches`, `dirty`, `ignore`, `pr watch`, `pr list` | Safely returns to default branch & prunes merged branches (worktree-aware), inspects local branch age/sync, scans workspaces concurrently for dirty/stashed/unpushed repos, and waits quietly for decisive PR outcomes with prompt-injection sanitization. |
+| **API Key Diagnosis** | `keycheck` | Says why an Anthropic API key does or doesn't work: missing, rejected, usage limit, no credit, rate limited or API trouble. Reads the key from [fnox](https://fnox.jdx.dev), then the environment; uses free calls unless `--paid`; never shows more than the key's last 4 characters. |
 
 ---
 
@@ -247,6 +248,20 @@ If the program is missing or too old to have `--staged`, the check prints one li
 | `1` | Drift detected (`audit --fail-on-drift`, `hooks doctor`) or operational failure |
 | `2` | Invalid flags, arguments, or missing required configuration |
 | `6` | Refused by security policy (e.g., agent or non-TTY caller invoking `hooks install-global`) |
+
+### `keycheck`
+
+| Code | Meaning |
+| --- | --- |
+| `0` | The key works |
+| `1` | Refused for another reason |
+| `2` | Invalid flags or arguments |
+| `3` | No key found under that name |
+| `4` | Key rejected |
+| `5` | Usage limit reached |
+| `7` | Credit balance too low |
+| `8` | Rate limited |
+| `9` | API unreachable or in trouble |
 
 ### `pr watch`
 
