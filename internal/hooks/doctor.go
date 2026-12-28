@@ -23,16 +23,19 @@ type RepoHookStatus struct {
 
 // DoctorReport holds global and per-repo Git hook diagnostics.
 type DoctorReport struct {
-	CoreHooksPath     string           `json:"core_hooks_path"`
-	ExpectedHooksPath string           `json:"expected_hooks_path"`
-	CoreHooksMatch    bool             `json:"core_hooks_match"`
-	MissingFiles      []string         `json:"missing_files,omitempty"`
-	ModifiedFiles     []string         `json:"modified_files,omitempty"`
-	NonExecutable     []string         `json:"non_executable,omitempty"`
-	SymlinkRefused    []string         `json:"symlink_refused,omitempty"`
-	GitleaksVersion   string           `json:"gitleaks_version"`
-	GitignoreMissing  []string         `json:"gitignore_missing,omitempty"`
-	Repos             []RepoHookStatus `json:"repos,omitempty"`
+	CoreHooksPath     string   `json:"core_hooks_path"`
+	ExpectedHooksPath string   `json:"expected_hooks_path"`
+	CoreHooksMatch    bool     `json:"core_hooks_match"`
+	MissingFiles      []string `json:"missing_files,omitempty"`
+	ModifiedFiles     []string `json:"modified_files,omitempty"`
+	NonExecutable     []string `json:"non_executable,omitempty"`
+	SymlinkRefused    []string `json:"symlink_refused,omitempty"`
+	// UnchainedHooks are global hooks that never run, because Entire's wrapper
+	// doesn't call them (see UnchainedHooks).
+	UnchainedHooks   []string         `json:"unchained_hooks,omitempty"`
+	GitleaksVersion  string           `json:"gitleaks_version"`
+	GitignoreMissing []string         `json:"gitignore_missing,omitempty"`
+	Repos            []RepoHookStatus `json:"repos,omitempty"`
 	// SkippedRepos are clones a folder scan left out because of SkipRepos.
 	SkippedRepos []string `json:"skipped_repos,omitempty"`
 	// SpecGuard holds the spec-guard self-test for each Claude Code settings
@@ -115,6 +118,10 @@ func RunDoctor(ctx context.Context, runner execx.Runner, opts DoctorOptions) (Do
 		}
 	}
 
+	if rep.UnchainedHooks, err = UnchainedHooks(expectedDir); err != nil {
+		return DoctorReport{}, err
+	}
+
 	if res, err := runner.Run(ctx, execx.Spec{}, "gitleaks", "--version"); err == nil {
 		if m := gitleaksVersionRE.FindStringSubmatch(res.Stdout + " " + res.Stderr); len(m) == 2 {
 			rep.GitleaksVersion = m[1]
@@ -148,6 +155,7 @@ func RunDoctor(ctx context.Context, runner execx.Runner, opts DoctorOptions) (Do
 		len(rep.ModifiedFiles) == 0 &&
 		len(rep.NonExecutable) == 0 &&
 		len(rep.SymlinkRefused) == 0 &&
+		len(rep.UnchainedHooks) == 0 &&
 		rep.GitleaksVersion != "" &&
 		len(rep.GitignoreMissing) == 0 &&
 		!repoIssues
