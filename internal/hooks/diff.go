@@ -20,6 +20,8 @@ type FileDiff struct {
 }
 
 // entireMarker is the line Entire puts in each git hook wrapper it installs.
+// Never put this text in a template: Entire takes a hook that contains it for
+// its own, and then never runs it.
 var entireMarker = []byte("\n# Entire CLI hooks\n")
 
 // installedPath returns where the canonical file rel lives under targetDir.

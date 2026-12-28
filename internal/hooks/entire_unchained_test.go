@@ -166,6 +166,10 @@ func TestDefaultBranchGuardRunsBehindEntiresWrapper(t *testing.T) {
 	tree := git("", "mktree")
 	theirs := git("", "commit-tree", "--no-gpg-sign", "-m", "theirs", tree)
 	ours := git("", "commit-tree", "--no-gpg-sign", "-m", "ours", tree)
+	// The guard looks here first for the default branch, so the test doesn't
+	// depend on the machine's git config.
+	git("", "update-ref", "refs/remotes/origin/main", theirs)
+	git("", "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
 
 	cmd := exec.Command(filepath.Join(dir, "pre-push"), "origin", "https://example.invalid/r.git")
 	cmd.Dir = repo
