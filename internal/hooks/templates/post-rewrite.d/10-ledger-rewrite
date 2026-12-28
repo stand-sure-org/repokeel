@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+# Global post-rewrite hook: update agent ledger SHAs after amend or rebase.
+# Deduplicates automatically if the repo's local post-rewrite hook already runs ledger-rewrite.
+# Opt-out per repo: git config --local hooks.ledger false
+# Opt-out one-shot: SKIP=ledger-rewrite git commit --amend ...
+set -euo pipefail
+
+if [[ -n "${SKIP:-}" ]]; then
+  IFS=',' read -ra _skip_ids <<< "$SKIP"
+  for _id in "${_skip_ids[@]}"; do
+    _id="${_id#"${_id%%[![:space:]]*}"}"
+    _id="${_id%"${_id##*[![:space:]]}"}"
+    case "$_id" in
+      ledger|ledger-rewrite|10-ledger-rewrite)
+        exit 0
+        ;;
+    esac
+  done
+fi
+
+if [[ "$(git config --bool --get hooks.ledger 2>/dev/null || echo true)" == "false" ]]; then
+  exit 0
+fi
+
+LEDGER_CLI="${HOME}/.claude/scripts/claude-ledger"
+GIT_COMMON_DIR="$(git rev-parse --git-common-dir 2>/dev/null || git rev-parse --git-dir)"
+REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+
+# Resolve ledger path identically to claude-ledger (worktree-safe .git/agent-ledger/ first,
+# falling back to legacy tracked .claude/ledger/chains.json if present).
+LEDGER_FILE="${GIT_COMMON_DIR}/agent-ledger/chains.json"
+if [[ ! -f "$LEDGER_FILE" && -f "${REPO_ROOT}/.claude/ledger/chains.json" ]]; then
+  LEDGER_FILE="${REPO_ROOT}/.claude/ledger/chains.json"
+fi
+
+if [[ ! -x "$LEDGER_CLI" ]] || [[ ! -f "$LEDGER_FILE" ]]; then
+  exit 0
+fi
+
+# Deduplicate if repo's local post-rewrite hook already runs ledger-rewrite
+LOCAL_HOOK="$GIT_COMMON_DIR/hooks/post-rewrite"
+if [[ -x "$LOCAL_HOOK" ]]; then
+  if grep -q 'ledger-rewrite' "$LOCAL_HOOK" 2>/dev/null; then
+    exit 0
+  fi
+  if [[ -f ".pre-commit-config.yaml" ]] \
+     && grep -q 'pre-commit' "$LOCAL_HOOK" 2>/dev/null \
+     && grep -Eq '^[[:space:]]*-[[:space:]]+id:[[:space:]]*ledger-rewrite([[:space:]]|$)' .pre-commit-config.yaml 2>/dev/null; then
+    exit 0
+  fi
+fi
+
+REWRITE_MAP="$(cat)"
+if [[ -z "$REWRITE_MAP" ]]; then
+  exit 0
+fi
+
+LEDGER_FILE="$LEDGER_FILE" \
+REWRITE_MAP="$REWRITE_MAP" \
+python3 - <<'PYEOF'
+import hashlib, json, os, sys, tempfile
+
+def compute_entry_hash(entry, previous_hash):
+    content = (
+        previous_hash
+        + entry.get("commit_sha", "pending")
+        + entry.get("instruction_hash", "")
+        + ",".join(sorted(entry.get("files", [])))
+        + entry.get("timestamp", "")
+    )
+    return "sha256:" + hashlib.sha256(content.encode()).hexdigest()
+
+def is_valid(chain):
+    previous_hash = chain.get("started_at", "")
+    for entry in chain.get("entries", []):
+        if entry.get("entry_hash") != compute_entry_hash(entry, previous_hash):
+            return False
+        previous_hash = entry["entry_hash"]
+    return not chain.get("entries") or chain.get("chain_hash") == previous_hash
+
+try:
+    lf = os.environ["LEDGER_FILE"]
+    mapping = {}
+    for line in os.environ["REWRITE_MAP"].strip().splitlines():
+        parts = line.split()
+        if len(parts) >= 2:
+            mapping[parts[0]] = parts[1]
+
+    if not mapping:
+        sys.exit(0)
+
+    with open(lf) as f:
+        ledger = json.load(f)
+
+    updated_count = 0
+    for _session_id, chain in ledger.get("chains", {}).items():
+        if chain.get("sealed"):
+            continue
+        previous_hash = chain.get("started_at", "")
+        entries = chain.get("entries", [])
+        chain_updated = False
+        was_valid = is_valid(chain)
+
+        for entry in entries:
+            old_sha = entry.get("commit_sha")
+            if old_sha in mapping:
+                entry["commit_sha"] = mapping[old_sha]
+                updated_count += 1
+                chain_updated = True
+            # Leave every hash of a chain that already failed verification: a new one could hide
+            # the failure.
+            if chain_updated and was_valid:
+                entry["entry_hash"] = compute_entry_hash(entry, previous_hash)
+                chain["chain_hash"] = entry["entry_hash"]
+            previous_hash = entry.get("entry_hash", "")
+
+    if updated_count > 0:
+        parent = os.path.dirname(os.path.abspath(lf))
+        fd, tmp_path = tempfile.mkstemp(prefix=".chains-", suffix=".tmp", dir=parent)
+        try:
+            with os.fdopen(fd, "w") as f:
+                json.dump(ledger, f, indent=2)
+                f.write("\n")
+            os.replace(tmp_path, lf)
+        except Exception:
+            if os.path.exists(tmp_path):
+                os.unlink(tmp_path)
+            raise
+        print(f"[ledger-rewrite] Updated {updated_count} entries in ledger.")
+except Exception as e:
+    print(f"[ledger-rewrite] updater failed: {e}", file=sys.stderr)
+    sys.exit(1)
+PYEOF

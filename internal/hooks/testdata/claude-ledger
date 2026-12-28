@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+# Test stand-in for ~/.claude/scripts/claude-ledger: the parts the ledger hooks
+# call (init, add, verify, list, seal), with the same file format and hash.
+import argparse, datetime, hashlib, json, os, subprocess, sys
+
+def git(*a):
+    return subprocess.run(["git", *a], capture_output=True, text=True).stdout.strip()
+
+PATH = os.path.join(git("rev-parse", "--path-format=absolute", "--git-common-dir"), "agent-ledger", "chains.json")
+
+def load():
+    if not os.path.exists(PATH):
+        return {"schema_version": "1.0", "chains": {}}
+    with open(PATH) as f:
+        return json.load(f)
+
+def save(d):
+    os.makedirs(os.path.dirname(PATH), exist_ok=True)
+    with open(PATH, "w") as f:
+        json.dump(d, f, indent=2)
+
+def digest(e, prev):
+    s = prev + e["commit_sha"] + e["instruction_hash"] + ",".join(sorted(e["files"])) + e["timestamp"]
+    return "sha256:" + hashlib.sha256(s.encode()).hexdigest()
+
+def now():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+def valid(c):
+    prev = c["started_at"]
+    for e in c["entries"]:
+        if e["entry_hash"] != digest(e, prev):
+            return False
+        prev = e["entry_hash"]
+    return not c["entries"] or c["chain_hash"] == prev
+
+p = argparse.ArgumentParser()
+p.add_argument("cmd")
+for o in ("session", "branch", "agent", "worktree", "parent", "instruction", "instruction-hash", "conversation-id", "files"):
+    p.add_argument("--" + o, default="")
+for o in ("unsealed", "quiet", "force"):
+    p.add_argument("--" + o, action="store_true")
+a = p.parse_args()
+d = load()
+chain = d["chains"].get(a.session)
+
+if a.cmd == "init":
+    if chain is None:
+        d["chains"][a.session] = {"branch": a.branch, "started_at": now(), "agent": a.agent, "entries": [], "chain_hash": None, "sealed": False}
+        save(d)
+elif a.cmd == "add":
+    if chain["sealed"]:
+        sys.exit("sealed")
+    es = chain["entries"]
+    e = {"sequence": len(es), "commit_sha": "pending", "parent_sha": a.parent, "timestamp": now(),
+         "instruction_summary": a.instruction, "instruction_hash": a.instruction_hash,
+         "files": [f.strip() for f in a.files.split(",") if f.strip()]}
+    e["entry_hash"] = digest(e, es[-1]["entry_hash"] if es else chain["started_at"])
+    es.append(e)
+    chain["chain_hash"] = e["entry_hash"]
+    save(d)
+elif a.cmd == "verify":
+    sys.exit(0 if chain and valid(chain) else 1)
+elif a.cmd == "list":
+    for sid, c in d["chains"].items():
+        if not (a.unsealed and c["sealed"]) and (not a.branch or c["branch"] == a.branch):
+            print(sid)
+else:
+    sys.exit("unsupported: " + a.cmd)

@@ -1,0 +1,205 @@
+#!/usr/bin/env bash
+# Global check: add pending agent commit ledger entry before commit.
+# Runs last in pre-commit.d/ (after branch/gitleaks/conflict/size guards).
+# Deduplicates automatically if the repo's local pre-commit hook already runs ledger-add.
+# Opt-out per repo: git config --local hooks.ledger false
+# Opt-out one-shot: SKIP=ledger-add git commit ...
+set -euo pipefail
+
+# Never add a new entry or initialize a chain while claude-ledger is creating/amending a seal commit.
+if [[ "${LEDGER_SEALING:-}" == "1" ]]; then
+  exit 0
+fi
+
+# What this hook recorded for a commit, for ledger-finalize. Clear what a refused commit left, so
+# that it can't be taken for this one.
+RECORD_FILE="$(git rev-parse --git-dir)/ledger-session-id.env"
+rm -f "$RECORD_FILE"
+
+if [[ -n "${SKIP:-}" ]]; then
+  IFS=',' read -ra _skip_ids <<< "$SKIP"
+  for _id in "${_skip_ids[@]}"; do
+    _id="${_id#"${_id%%[![:space:]]*}"}"
+    _id="${_id%"${_id##*[![:space:]]}"}"
+    case "$_id" in
+      ledger|ledger-add|90-ledger-add)
+        exit 0
+        ;;
+    esac
+  done
+fi
+
+if [[ "$(git config --bool --get hooks.ledger 2>/dev/null || echo true)" == "false" ]]; then
+  exit 0
+fi
+
+LEDGER_CLI="${HOME}/.claude/scripts/claude-ledger"
+if [[ ! -x "$LEDGER_CLI" ]]; then
+  exit 0
+fi
+
+GIT_COMMON_DIR="$(git rev-parse --git-common-dir 2>/dev/null || git rev-parse --git-dir)"
+GIT_DIR="$(git rev-parse --git-dir)"
+REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+
+# Deduplicate if repo's local pre-commit hook already runs ledger-add
+LOCAL_HOOK="$GIT_COMMON_DIR/hooks/pre-commit"
+if [[ -x "$LOCAL_HOOK" ]]; then
+  if grep -q 'ledger-add' "$LOCAL_HOOK" 2>/dev/null; then
+    exit 0
+  fi
+  if [[ -f ".pre-commit-config.yaml" ]] \
+     && grep -q 'pre-commit' "$LOCAL_HOOK" 2>/dev/null \
+     && grep -Eq '^[[:space:]]*-[[:space:]]+id:[[:space:]]*ledger-add([[:space:]]|$)' .pre-commit-config.yaml 2>/dev/null; then
+    exit 0
+  fi
+fi
+
+# Check staged non-ledger files FIRST before initializing any chain.
+# This prevents seal commits / amends (which only stage .claude/ledger/*) from creating
+# an empty unsealed chain stub that immediately dirties a tracked .claude/ledger/chains.json.
+STAGED_FILES="$(git diff --cached --name-only --diff-filter=ACM | grep -v '^\.claude/ledger/' || true)"
+STAGED_ALL="$(git diff --cached --name-only | grep -v '^\.claude/ledger/' || true)"
+if [[ -z "$STAGED_ALL" ]]; then
+  exit 0
+fi
+
+# Resolve ledger path identically to claude-ledger (worktree-safe .git/agent-ledger/ first,
+# falling back to legacy tracked .claude/ledger/chains.json if present).
+LEDGER_FILE="${GIT_COMMON_DIR}/agent-ledger/chains.json"
+if [[ ! -f "$LEDGER_FILE" && -f "${REPO_ROOT}/.claude/ledger/chains.json" ]]; then
+  LEDGER_FILE="${REPO_ROOT}/.claude/ledger/chains.json"
+fi
+
+BRANCH="$(git branch --show-current 2>/dev/null || git rev-parse --abbrev-ref HEAD)"
+BRANCH_SLUG="$(printf '%s' "$BRANCH" | tr '/' '-' | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9-]/-/g' | cut -c1-40)"
+
+# Resolve session ID (check CLAUDE_CODE_SESSION_ID first, then legacy CLAUDE_SESSION_ID)
+CLAUDE_SID="${CLAUDE_CODE_SESSION_ID:-${CLAUDE_SESSION_ID:-}}"
+
+if [[ -n "${GEMINI_SESSION_ID:-}" ]]; then
+  SESSION_ID="$GEMINI_SESSION_ID"
+  AGENT_TYPE="gemini-cli"
+  CONVERSATION_ID="$GEMINI_SESSION_ID"
+elif [[ -n "$CLAUDE_SID" ]]; then
+  SESSION_ID="$CLAUDE_SID"
+  AGENT_TYPE="${CLAUDE_AGENT_TYPE:-claude-code}"
+  CONVERSATION_ID="${CLAUDE_CONVERSATION_ID:-$SESSION_ID}"
+elif [[ -f "$LEDGER_FILE" ]]; then
+  ACTIVE_SESSION="$("$LEDGER_CLI" list --unsealed --quiet 2>/dev/null | grep "$BRANCH_SLUG" | head -1 || true)"
+  if [[ -z "$ACTIVE_SESSION" ]]; then
+    ACTIVE_SESSION="$("$LEDGER_CLI" list --unsealed --quiet 2>/dev/null | head -1 || true)"
+  fi
+
+  if [[ -n "$ACTIVE_SESSION" ]]; then
+    SESSION_ID="$ACTIVE_SESSION"
+    AGENT_TYPE="$(SID="$SESSION_ID" LEDGER_FILE="$LEDGER_FILE" python3 -c "import json, os; print(json.load(open(os.environ['LEDGER_FILE']))['chains'].get(os.environ['SID'], {}).get('agent', 'unknown'))" 2>/dev/null || echo "unknown")"
+    CONVERSATION_ID="$SESSION_ID"
+  else
+    SESSION_ID="session-$(date +%s)-${BRANCH_SLUG}"
+    AGENT_TYPE="unknown"
+    CONVERSATION_ID="$SESSION_ID"
+  fi
+else
+  SESSION_ID="session-$(date +%s)-${BRANCH_SLUG}"
+  AGENT_TYPE="unknown"
+  CONVERSATION_ID="$SESSION_ID"
+fi
+
+# Commits that only delete or rename get no entry here, but may have one already (see below).
+if [[ -z "$STAGED_FILES" && ! -f "$LEDGER_FILE" ]]; then
+  exit 0
+fi
+
+if [[ -n "$STAGED_FILES" ]] && { [[ ! -f "$LEDGER_FILE" ]] || ! "$LEDGER_CLI" verify --session "$SESSION_ID" >/dev/null 2>&1; }; then
+  "$LEDGER_CLI" init \
+    --session "$SESSION_ID" \
+    --branch "$BRANCH" \
+    --agent "${AGENT_TYPE:-agent}" \
+    --worktree "$(pwd)" \
+    2>/dev/null || true
+fi
+
+PARENT_SHA="$(git rev-parse HEAD 2>/dev/null || true)"
+
+to_csv() {
+  printf '%s' "$1" | tr '\n' ',' | sed 's/,$//'
+}
+STAGED_FILES_CSV="$(to_csv "$STAGED_FILES")"
+
+# Prints the position of the pending entry for this commit, if there is one: same parent and same
+# files. Files alone are not enough: an old entry that was never finalized would swallow every
+# later commit to those files.
+find_pending() {
+  LEDGER_FILE="$LEDGER_FILE" \
+  CHAIN_SESSION_ID="$SESSION_ID" \
+  CHAIN_PARENT_SHA="${PARENT_SHA:-HEAD}" \
+  CHAIN_STAGED_FILES="$STAGED_FILES_CSV" \
+  CHAIN_STAGED_ALL="$(to_csv "$STAGED_ALL")" \
+  python3 - <<'PYEOF'
+import json, os
+
+def split(name):
+    # Split the way claude-ledger add does, so that the lists compare equal.
+    return {f.strip() for f in os.environ[name].split(",") if f.strip()}
+
+try:
+    with open(os.environ["LEDGER_FILE"]) as f:
+        ledger = json.load(f)
+    chain = ledger.get("chains", {}).get(os.environ["CHAIN_SESSION_ID"], {})
+    # Tools that add the entry themselves before committing may list deleted files too.
+    wanted = (split("CHAIN_STAGED_FILES"), split("CHAIN_STAGED_ALL"))
+    entries = [] if chain.get("sealed") else chain.get("entries", [])
+    for i in range(len(entries) - 1, -1, -1):
+        entry = entries[i]
+        if (entry.get("commit_sha") == "pending"
+                and entry.get("parent_sha") == os.environ["CHAIN_PARENT_SHA"]
+                and entry.get("files")
+                and set(entry["files"]) in wanted):
+            print(i)
+            break
+except Exception:
+    pass
+PYEOF
+}
+
+# Names the entry and the staged content, so that ledger-finalize can tell its commit from others.
+record() {
+  {
+    printf 'AGENT_SESSION_ID=%s\n' "$SESSION_ID"
+    printf 'LEDGER_ENTRY=%s\n' "$1"
+    printf 'LEDGER_PARENT=%s\n' "${PARENT_SHA:-HEAD}"
+    printf 'LEDGER_TREE=%s\n' "$(git write-tree 2>/dev/null || true)"
+  } > "$RECORD_FILE"
+}
+
+# Reuse the entry of an earlier, refused attempt at this commit, or one its tool already added.
+ENTRY="$(find_pending)"
+if [[ -n "$ENTRY" ]]; then
+  record "$ENTRY"
+  exit 0
+fi
+if [[ -z "$STAGED_FILES" ]]; then
+  exit 0
+fi
+
+COMMIT_MSG_FILE="${GIT_DIR}/COMMIT_EDITMSG"
+if [[ -f "$COMMIT_MSG_FILE" ]]; then
+  INSTRUCTION="$(head -1 "$COMMIT_MSG_FILE" | sed 's/^[[:space:]]*//' | cut -c1-200)"
+else
+  INSTRUCTION="Automated commit"
+fi
+
+INSTRUCTION_HASH="sha256:$(printf '%s' "$INSTRUCTION" | (sha256sum 2>/dev/null || shasum -a 256) | cut -d' ' -f1)"
+
+"$LEDGER_CLI" add \
+  --session "$SESSION_ID" \
+  --parent "${PARENT_SHA:-HEAD}" \
+  --instruction "$INSTRUCTION" \
+  --instruction-hash "$INSTRUCTION_HASH" \
+  --conversation-id "$CONVERSATION_ID" \
+  --files "$STAGED_FILES_CSV" \
+  2>/dev/null || true
+
+record "$(find_pending)"
+exit 0
