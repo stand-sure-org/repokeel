@@ -32,6 +32,9 @@ Single-binary Go CLI for GitHub repository governance, security posture, central
 - `repokeel pr watch <pr-number|pr-url> [--repo owner/repo] [--timeout 60m] [--once] [--on-merge <script>] [--json]` — Wait quietly for one decisive PR outcome (`GREEN` after 15s hold, `FAILED`, `CHANGES_REQUESTED`, `MERGED`, `CLOSED`, `CONFLICT`, `TIMEOUT`). `--on-merge` only executes bare, root-owned executable script names inside `/etc/repokeel/on-merge.d/` (installed by a human via `sudo install`) with zero arguments.
 - `repokeel pr list [--repo owner/repo] [--json]` — List open PRs.
 
+### API Key Diagnosis
+- `repokeel keycheck [SECRET_NAME] [--paid] [--json]` — Say why an Anthropic API key does or doesn't work. Pass the secret's name, never the key. Free calls only unless `--paid`; exit codes `3`–`5` and `7`–`9` name the cause.
+
 ## Security Rules for Agents
 1. Never bypass Git hooks (`--no-verify`, `SKIP=`, `ALLOW_*=`, or editing `~/.config/git/hooks`).
 2. Always preview `fix` and `init` in dry-run mode before asking to pass `--apply`.
