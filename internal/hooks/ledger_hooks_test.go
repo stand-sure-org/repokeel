@@ -482,3 +482,74 @@ func TestLedgerHooksReuseEntryMadeBeforeCommit(t *testing.T) {
 		})
 	}
 }
+
+// The same content is not enough: a cherry-pick or revert can produce exactly
+// what a refused commit had staged.
+func TestLedgerFinalizeIgnoresSameTreeFromOtherCommands(t *testing.T) {
+	t.Parallel()
+	t.Run("cherry-pick", func(t *testing.T) {
+		t.Parallel()
+		r := newLedgerRepo(t)
+		first := r.commit("init.txt", "init")
+		r.git("checkout", "-q", "-b", "other")
+		r.stage("a.txt", "same")
+		r.git("commit", "-q", "--no-verify", "-m", "source")
+		r.git("checkout", "-q", "feature")
+		r.abort("a.txt", "same")
+		r.git("reset", "-q", "--hard")
+		r.as("cherry-pick", "other")
+		r.want(true, first, pendingSHA)
+	})
+	t.Run("revert", func(t *testing.T) {
+		t.Parallel()
+		r := newLedgerRepo(t)
+		first := r.commit("a.txt", "v1")
+		second := r.commit("a.txt", "v2")
+		r.abort("a.txt", "v1")
+		r.git("reset", "-q", "--hard")
+		r.as("revert", "--no-edit", "HEAD")
+		r.want(true, first, second, pendingSHA)
+	})
+	t.Run("other branch", func(t *testing.T) {
+		t.Parallel()
+		r := newLedgerRepo(t)
+		r.commit("a.txt", "0")
+		r.git("checkout", "-q", "-b", "other")
+		r.stage("b.txt", "2")
+		r.git("commit", "-q", "--no-verify", "-m", "other")
+		r.git("checkout", "-q", "feature")
+		r.commit("a.txt", "1")
+		r.abort("b.txt", "2")
+		r.git("reset", "-q", "--hard")
+		r.git("checkout", "-q", "other")
+		r.as("cherry-pick", "feature")
+		if got := r.entries()[len(r.entries())-1].CommitSHA; got != pendingSHA {
+			t.Errorf("refused entry = %s, want %s", got, pendingSHA)
+		}
+	})
+}
+
+func TestLedgerFinalizeAllowsLaterHookWithoutReflog(t *testing.T) {
+	t.Parallel()
+	r := newLedgerRepo(t)
+	r.git("config", "core.logAllRefUpdates", "false")
+	r.env = append(r.env, "GENERATE=generated.txt")
+	r.want(true, r.commit("a.txt", "one"), r.commit("a.txt", "two"))
+}
+
+// Git runs pre-commit when a conflicted cherry-pick is continued.
+func TestLedgerHooksRecordContinuedCherryPick(t *testing.T) {
+	t.Parallel()
+	r := newLedgerRepo(t)
+	first := r.commit("a.txt", "base")
+	r.git("checkout", "-q", "-b", "other")
+	r.stage("a.txt", "theirs")
+	r.git("commit", "-q", "--no-verify", "-m", "source")
+	r.git("checkout", "-q", "feature")
+	second := r.commit("a.txt", "ours")
+	if out, err := r.run(nil, "git", "cherry-pick", "other"); err == nil {
+		t.Fatalf("expected a conflict: %s", out)
+	}
+	r.stage("a.txt", "resolved")
+	r.want(true, first, second, r.as("-c", "core.editor=true", "cherry-pick", "--continue"))
+}

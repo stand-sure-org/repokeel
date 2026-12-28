@@ -93,25 +93,35 @@ if [[ ! "$COMMIT_MSG" =~ ^Seal\ agent\ work: ]]; then
   DELETIONS="${DELETIONS:-0}"
 
   # Is this the commit that ledger-add recorded? Git also runs this hook where pre-commit didn't
-  # run (cherry-pick, --no-verify), and a refused commit can leave its record behind.
-  # The same content settles it. Otherwise a later pre-commit hook may have staged more: then this
-  # must be a plain commit on the recorded parent (for an amend, that is the commit it replaced)
-  # that changes at least the entry's files, which the updater checks.
+  # run (cherry-pick, revert, --no-verify), and a refused commit can leave its record behind. So
+  # HEAD must come from "git commit", on the recorded parent (for an amend, that is the commit it
+  # replaced). If its content differs from what was recorded, a later pre-commit hook may have
+  # staged more: then it must change at least the entry's files, which the updater checks.
   COMMIT_FILES=""
-  if [[ -n "$LEDGER_ENTRY" && "$LEDGER_TREE" != "$(git rev-parse 'HEAD^{tree}')" ]]; then
-    case "$(git log -g -1 --format=%gs HEAD 2>/dev/null || true)" in
+  if [[ -n "$LEDGER_ENTRY" ]]; then
+    ACTION="$(git log -g -1 --format=%gs HEAD 2>/dev/null || true)"
+    case "$ACTION" in
       "commit (amend):"*) BASE="$(git rev-parse --verify --quiet 'HEAD@{1}' || true)" ;;
-      "commit (initial):"*) BASE="HEAD" ;;
-      "commit:"* | "commit ("*) BASE="$(git rev-parse --verify --quiet 'HEAD^1' || true)" ;;
+      "commit:"* | "commit ("* | "") BASE="$(git rev-parse --verify --quiet 'HEAD^1' || echo HEAD)" ;;
       *) BASE="" ;;
     esac
-    if [[ -n "$BASE" && "$BASE" == "$LEDGER_PARENT" ]]; then
-      if [[ "$BASE" == "HEAD" ]]; then
-        BASE="$(git hash-object -t tree /dev/null)"
-      fi
-      COMMIT_FILES="$(git diff --name-only --no-renames "$BASE" HEAD 2>/dev/null | tr '\n' ',' || true)"
+    SAME_TREE=no
+    if [[ "$LEDGER_TREE" == "$(git rev-parse 'HEAD^{tree}')" ]]; then
+      SAME_TREE=yes
     fi
-    if [[ -z "$COMMIT_FILES" ]]; then
+
+    if [[ "$BASE" == "$LEDGER_PARENT" ]]; then
+      if [[ "$SAME_TREE" == "no" ]]; then
+        if [[ "$BASE" == "HEAD" ]]; then # a first commit has no parent
+          BASE="$(git hash-object -t tree /dev/null)"
+        fi
+        COMMIT_FILES="$(git diff --name-only --no-renames "$BASE" HEAD 2>/dev/null | tr '\n' ',' || true)"
+        if [[ -z "$COMMIT_FILES" ]]; then
+          LEDGER_ENTRY=""
+        fi
+      fi
+    elif [[ -n "$ACTION" || "$SAME_TREE" == "no" ]]; then
+      # Without a reflog an amend can't be recognised, so there the same content is enough.
       LEDGER_ENTRY=""
     fi
   fi
