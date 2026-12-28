@@ -21,9 +21,10 @@ type ledgerEntry struct {
 // ledgerRepo is a repository that runs the three real ledger hooks, with a
 // stand-in for the claude-ledger CLI in a temporary HOME.
 type ledgerRepo struct {
-	t   *testing.T
-	dir string
-	env []string
+	t    *testing.T
+	dir  string
+	home string
+	env  []string
 }
 
 func newLedgerRepo(t *testing.T) *ledgerRepo {
@@ -34,7 +35,7 @@ func newLedgerRepo(t *testing.T) *ledgerRepo {
 		}
 	}
 	home, hooksDir := t.TempDir(), t.TempDir()
-	r := &ledgerRepo{t: t, dir: t.TempDir()}
+	r := &ledgerRepo{t: t, dir: t.TempDir(), home: home}
 	r.env = []string{
 		"PATH=" + os.Getenv("PATH"),
 		"HOME=" + home,
@@ -57,7 +58,7 @@ func newLedgerRepo(t *testing.T) *ledgerRepo {
 		r.copyFile("templates/"+tmpl, filepath.Join(hooksDir, stage))
 		shim := "#!/bin/sh\nset -e\n\"$HOOKS/" + stage + "\" \"$@\"\n"
 		if stage == "pre-commit" {
-			shim += "if [ -n \"${GENERATE:-}\" ]; then echo x > \"$GENERATE\"; git add \"$GENERATE\"; fi\n"
+			shim += "if [ -n \"${GENERATE:-}\" ]; then echo x >> \"$GENERATE\"; git add \"$GENERATE\"; fi\n"
 			shim += "[ -z \"${ABORT:-}\" ]\n"
 		}
 		r.write(filepath.Join(r.dir, ".git", "hooks", stage), []byte(shim), 0o755)
@@ -169,8 +170,21 @@ json.dump(d, open(p, "w"))`
 	}
 }
 
+func (r *ledgerRepo) cli(args ...string) (string, error) {
+	return r.run(nil, append([]string{filepath.Join(r.home, ".claude", "scripts", "claude-ledger")}, args...)...)
+}
+
+// as runs git as session s1 and fails the test if it fails.
+func (r *ledgerRepo) as(args ...string) string {
+	r.t.Helper()
+	if out, err := r.run([]string{"CLAUDE_CODE_SESSION_ID=s1"}, append([]string{"git"}, args...)...); err != nil {
+		r.t.Fatalf("git %v: %v: %s", args, err, out)
+	}
+	return r.git("rev-parse", "HEAD")
+}
+
 func (r *ledgerRepo) valid() bool {
-	_, err := r.run(nil, filepath.Join(strings.TrimPrefix(r.env[1], "HOME="), ".claude", "scripts", "claude-ledger"), "verify", "--session", "s1")
+	_, err := r.cli("verify", "--session", "s1")
 	return err == nil
 }
 
@@ -319,4 +333,152 @@ func TestLedgerRewriteRehashesLaterEntries(t *testing.T) {
 		t.Fatalf("rewrite: %v: %s", err, out)
 	}
 	r.want(true, strings.Repeat("1", 40), second)
+}
+
+// Any change to a chain that fails verification must leave it failing.
+func TestLedgerHooksNeverRepairTampering(t *testing.T) {
+	t.Parallel()
+	forge := func(entry string) string { return `c["entries"][` + entry + `]["files"] = ["forged.txt"]` }
+	t.Run("amend of the tampered entry", func(t *testing.T) {
+		t.Parallel()
+		r := newLedgerRepo(t)
+		first := r.commit("a.txt", "one")
+		r.commit("b.txt", "two")
+		r.edit(forge("1"), false)
+		r.want(false, first, r.as("commit", "-q", "--amend", "-m", "reword"))
+	})
+	t.Run("rebase of every entry", func(t *testing.T) {
+		t.Parallel()
+		r := newLedgerRepo(t)
+		r.commit("base.txt", "base")
+		r.git("branch", "trunk")
+		r.commit("a.txt", "one")
+		r.commit("b.txt", "two")
+		r.git("checkout", "-q", "trunk")
+		r.git("commit", "-q", "--allow-empty", "-m", "advance")
+		r.git("checkout", "-q", "feature")
+		r.edit(forge("1"), false)
+		r.as("rebase", "-q", "trunk")
+		r.want(false, r.entries()[0].CommitSHA, r.git("rev-parse", "HEAD~1"), r.git("rev-parse", "HEAD"))
+	})
+	for name, stmt := range map[string]string{
+		"pending entry": `c["entries"][1]["timestamp"] = "2020-01-01T00:00:00+00:00"`,
+		"chain hash":    `c["chain_hash"] = "sha256:0"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newLedgerRepo(t)
+			first := r.commit("a.txt", "one")
+			r.abort("b.txt", "two")
+			r.edit(stmt, false)
+			r.want(false, first, r.commit("b.txt", "two"))
+		})
+	}
+	t.Run("chain hash before a rewrite", func(t *testing.T) {
+		t.Parallel()
+		r := newLedgerRepo(t)
+		r.commit("a.txt", "one")
+		r.edit(`c["chain_hash"] = "sha256:0"`, false)
+		r.want(false, r.as("commit", "-q", "--amend", "-m", "reword"))
+	})
+}
+
+// These commits get no entry of their own, so none may be finalized for them.
+func TestLedgerFinalizeLeavesRefusedCommitPending(t *testing.T) {
+	t.Parallel()
+	for name, amend := range map[string]func(r *ledgerRepo){
+		"message-only amend": func(*ledgerRepo) {},
+		"deletion amend":     func(r *ledgerRepo) { r.git("rm", "-q", "b.txt") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newLedgerRepo(t)
+			first := r.commit("init.txt", "init")
+			r.abort("a.txt", "one")
+			r.stage("a.txt", "one")
+			r.commit("b.txt", "both")
+			amend(r)
+			amended := r.as("commit", "-q", "--amend", "-m", "reword")
+			r.want(true, first, pendingSHA, amended)
+		})
+	}
+	t.Run("cherry-pick", func(t *testing.T) {
+		t.Parallel()
+		r := newLedgerRepo(t)
+		first := r.commit("init.txt", "init")
+		r.git("checkout", "-q", "-b", "other")
+		r.stage("a.txt", "picked")
+		r.git("commit", "-q", "--no-verify", "-m", "source")
+		r.git("checkout", "-q", "feature")
+		r.abort("a.txt", "refused")
+		r.git("reset", "-q", "--hard")
+		r.as("cherry-pick", "other")
+		r.want(true, first, pendingSHA)
+	})
+	t.Run("unverified commit of another file", func(t *testing.T) {
+		t.Parallel()
+		r := newLedgerRepo(t)
+		first := r.commit("init.txt", "init")
+		r.abort("a.txt", "refused")
+		r.git("reset", "-q")
+		r.stage("b.txt", "other")
+		r.as("commit", "-q", "--no-verify", "-m", "other")
+		r.want(true, first, pendingSHA)
+	})
+}
+
+func TestLedgerFinalizeAmendWithoutReflog(t *testing.T) {
+	t.Parallel()
+	r := newLedgerRepo(t)
+	r.git("config", "core.logAllRefUpdates", "false")
+	first := r.commit("a.txt", "one")
+	r.commit("b.txt", "two")
+	amended := r.commit("c.txt", "two, more", "--amend")
+	r.want(true, first, amended, amended)
+}
+
+// The later hook edits the staged file so that git sees a rename, not an add.
+func TestLedgerFinalizeAllowsRenameMadeByLaterHook(t *testing.T) {
+	t.Parallel()
+	r := newLedgerRepo(t)
+	lines := strings.Repeat("x\n", 9)
+	first := r.commit("old.txt", lines)
+	r.git("rm", "-q", "old.txt")
+	r.env = append(r.env, "GENERATE=new.txt")
+	r.want(true, first, r.commit("new.txt", strings.Repeat("x\n", 4)))
+}
+
+func TestLedgerHooksRecordPartialCommits(t *testing.T) {
+	t.Parallel()
+	r := newLedgerRepo(t)
+	first := r.commit("a.txt", "one")
+	r.stage("other.txt", "stays staged")
+	r.write(filepath.Join(r.dir, "a.txt"), []byte("two"), 0o600)
+	second := r.as("commit", "-q", "-m", "path", "--", "a.txt")
+	third := r.as("commit", "-q", "-a", "-m", "all")
+	r.want(true, first, second, third)
+}
+
+// agy-commit.sh adds the entry itself before it commits, and lists deleted
+// files too.
+func TestLedgerHooksReuseEntryMadeBeforeCommit(t *testing.T) {
+	t.Parallel()
+	for name, modify := range map[string]bool{"modified and deleted": true, "only deleted": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newLedgerRepo(t)
+			first := r.commit("a.txt", "one")
+			second := r.commit("b.txt", "two")
+			r.git("rm", "-q", "b.txt")
+			files := "b.txt"
+			if modify {
+				r.stage("a.txt", "three")
+				files = "a.txt,b.txt"
+			}
+			if out, err := r.cli("add", "--session", "s1", "--parent", second, "--instruction", "x", "--instruction-hash", "x", "--files", files); err != nil {
+				t.Fatalf("add: %v: %s", err, out)
+			}
+			r.want(true, first, second, r.as("commit", "-q", "-m", "three"))
+		})
+	}
 }

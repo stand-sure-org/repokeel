@@ -76,7 +76,7 @@ def is_valid(chain):
         if entry.get("entry_hash") != compute_entry_hash(entry, previous_hash):
             return False
         previous_hash = entry["entry_hash"]
-    return True
+    return not chain.get("entries") or chain.get("chain_hash") == previous_hash
 
 try:
     lf = os.environ["LEDGER_FILE"]
@@ -107,12 +107,12 @@ try:
                 entry["commit_sha"] = mapping[old_sha]
                 updated_count += 1
                 chain_updated = True
-            # Rehash everything after a change, unless the chain already failed verification:
-            # that would hide the failure.
-            if old_sha in mapping or (chain_updated and was_valid):
+            # Leave every hash of a chain that already failed verification: a new one could hide
+            # the failure.
+            if chain_updated and was_valid:
                 entry["entry_hash"] = compute_entry_hash(entry, previous_hash)
                 chain["chain_hash"] = entry["entry_hash"]
-            previous_hash = entry["entry_hash"]
+            previous_hash = entry.get("entry_hash", "")
 
     if updated_count > 0:
         parent = os.path.dirname(os.path.abspath(lf))
