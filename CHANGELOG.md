@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`hooks.skip_repos` config**: `owner/repo` origins (case-insensitive) that `hooks doctor <folder>` and `hooks fix-entire <folder>` leave out, such as clones of other people's projects. Skips are listed in the text and JSON output. As with `audit.skip_repos`, naming a clone's path directly still handles it. An entry that is not `owner/repo` is a config error, since it would never match.
 
 ### Fixed
+- **Global hooks cut off by `entire enable`**: The global dispatchers contained the text Entire uses to recognise its own hooks, so Entire's wrappers never ran them: no force-push guard on the default branch, no ledger hooks and no repo-local hooks of those types. The templates no longer contain it. `hooks doctor` now fails, and `hooks diff` and `install-global` warn, when an Entire wrapper doesn't run the hook it replaced. To repair a machine, run `hooks install-global`, then `entire configure --force --local` in a repo that already uses Entire.
 - **`50-speckit` feature layouts**: The spec/plan/tasks sync check now also covers `.specify/specs/` and `.specify/features/` (as warnings) and accepts either filename case. Previously it only checked lowercase names under `specs/`.
 - **Template tests** no longer leave `__pycache__` in `internal/hooks/templates/`, where `go:embed` would bundle it into local builds.
 

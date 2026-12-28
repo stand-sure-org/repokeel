@@ -71,6 +71,7 @@ func newHooksCmd(gf *GlobalFlags) *cobra.Command {
 				if len(rep.SymlinkRefused) > 0 {
 					fmt.Fprintf(w, "Symlink hooks refused:  %s\n", strings.Join(rep.SymlinkRefused, ", "))
 				}
+				writeUnchainedHooks(w, rep.UnchainedHooks)
 				if len(rep.GitignoreMissing) > 0 {
 					fmt.Fprintf(w, "Global gitignore missing: %s\n", strings.Join(rep.GitignoreMissing, ", "))
 				}
@@ -125,6 +126,11 @@ func newHooksCmd(gf *GlobalFlags) *cobra.Command {
 			if gf.JSON {
 				return output.WriteJSON(cmd.OutOrStdout(), diffs)
 			}
+			unchained, err := hooks.UnchainedHooks(target)
+			if err != nil {
+				return err
+			}
+			writeUnchainedHooks(cmd.ErrOrStderr(), unchained)
 			if len(diffs) == 0 {
 				fmt.Fprintf(cmd.OutOrStdout(), "%s matches canonical templates.\n", target)
 				return nil
@@ -245,6 +251,11 @@ the config's hooks.skip_repos, and a repo named directly is always done. Run it 
 			if len(res.Written) > 0 {
 				fmt.Fprintf(cmd.OutOrStdout(), "Installed %d hook file(s) into %s.\n", len(res.Written), res.TargetDir)
 			}
+			unchained, err := hooks.UnchainedHooks(res.TargetDir)
+			if err != nil {
+				return err
+			}
+			writeUnchainedHooks(cmd.OutOrStdout(), unchained)
 			return nil
 		},
 	}
@@ -254,6 +265,15 @@ the config's hooks.skip_repos, and a repo named directly is always done. Run it 
 
 	hooksCmd.AddCommand(doctorCmd, diffCmd, installRepoCmd, fixEntireCmd, installGlobalCmd)
 	return hooksCmd
+}
+
+// writeUnchainedHooks names the hooks Entire's wrappers cut off, and the fix.
+func writeUnchainedHooks(w io.Writer, names []string) {
+	if len(names) == 0 {
+		return
+	}
+	fmt.Fprintf(w, "Hooks that never run:   %s (Entire's wrapper doesn't call <hook>.pre-entire)\n", strings.Join(names, ", "))
+	fmt.Fprintln(w, "  Fix: `repokeel hooks install-global`, then `entire configure --force --local` in a repo that already uses Entire.")
 }
 
 func nonEmpty(v, fallback string) string {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -19,6 +20,8 @@ type FileDiff struct {
 }
 
 // entireMarker is the line Entire puts in each git hook wrapper it installs.
+// Never put this text in a template: Entire takes a hook that contains it for
+// its own, and then never runs it.
 var entireMarker = []byte("\n# Entire CLI hooks\n")
 
 // installedPath returns where the canonical file rel lives under targetDir.
@@ -43,6 +46,39 @@ func installedPath(targetDir, rel string) string {
 		return rel
 	}
 	return rel + ".pre-entire"
+}
+
+// UnchainedHooks lists the canonical hooks under targetDir that never run
+// because Entire's wrapper took their place without calling <hook>.pre-entire
+// (or can't be executed itself). DiffGlobal can't see this: the .pre-entire
+// file is canonical, but nothing runs it. install-global can't repair it
+// either, since the wrapper is Entire's; `entire configure --force` rewrites it.
+func UnchainedHooks(targetDir string) ([]string, error) {
+	templates, err := CanonicalTemplates()
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, tmpl := range templates {
+		if installedPath(targetDir, tmpl.RelPath) == tmpl.RelPath {
+			continue // not wrapped by Entire
+		}
+		wrapper := filepath.Join(targetDir, tmpl.RelPath)
+		info, err := os.Lstat(wrapper)
+		if err != nil {
+			return nil, err
+		}
+		data, err := os.ReadFile(wrapper)
+		if err != nil {
+			return nil, err
+		}
+		// The wrapper must run the file, not only mention it or test for it.
+		runs := regexp.MustCompile(`(?m)^\s*(?:exec\s+)?"\$.*/` + regexp.QuoteMeta(tmpl.RelPath) + `\.pre-entire"(?:\s|$)`)
+		if info.Mode()&0o111 == 0 || !runs.Match(data) {
+			out = append(out, tmpl.RelPath)
+		}
+	}
+	return out, nil
 }
 
 // hasSymlinkComponent checks whether base or any relative component under base is a symlink.
