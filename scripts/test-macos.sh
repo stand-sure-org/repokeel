@@ -49,7 +49,8 @@ fetched="$(git rev-parse FETCH_HEAD)"
 
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/repokeel-macos.XXXXXX")"
 cleanup() {
-  git -C "$root" worktree remove --force "$tmp/src" || true
+  cd "$root" || true
+  git worktree remove --force "$tmp/src" || true
   rm -f "$tmp/vet.log"
   rmdir "$tmp" || true
 }

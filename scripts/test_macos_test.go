@@ -107,6 +107,9 @@ func (f fixture) run(t *testing.T, env []string, args ...string) (int, string, s
 	}
 	calls, _ := os.ReadFile(f.log)
 
+	if strings.Contains(string(out), "getcwd") {
+		t.Errorf("cleanup removed the folder it was in:\n%s", out)
+	}
 	if left, _ := os.ReadDir(f.tmp); len(left) != 0 {
 		t.Errorf("temporary files left behind: %v", left)
 	}
