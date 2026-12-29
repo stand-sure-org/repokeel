@@ -136,7 +136,7 @@ func RunDoctor(ctx context.Context, runner execx.Runner, opts DoctorOptions) (Do
 
 	repoDirs, skipped := repoTargets(ctx, git, opts.RepoPaths, opts.SkipRepos)
 	for _, repoDir := range repoDirs {
-		rep.Repos = append(rep.Repos, inspectRepoHooks(ctx, git, repoDir, expectedDir, home))
+		rep.Repos = append(rep.Repos, inspectRepoHooks(ctx, runner, git, repoDir, expectedDir, home))
 	}
 	sort.Strings(skipped)
 	rep.SkippedRepos = skipped
@@ -243,7 +243,7 @@ var gitRunHooks = []string{"pre-commit", "prepare-commit-msg", "commit-msg", "po
 // an old copy here keeps old behaviour (for example, a lost session id).
 var ledgerMarkers = []string{"claude-ledger", "ledger-finalize", "ledger-add", "ledger-rewrite", "agent commit ledger"}
 
-func inspectRepoHooks(ctx context.Context, git *gitexec.Client, repoDir, globalHooksDir, home string) RepoHookStatus {
+func inspectRepoHooks(ctx context.Context, runner execx.Runner, git *gitexec.Client, repoDir, globalHooksDir, home string) RepoHookStatus {
 	st := RepoHookStatus{Path: repoDir}
 	if _, err := os.Stat(filepath.Join(repoDir, ".pre-commit-config.yaml")); err == nil {
 		st.HasPreCommitConfig = true
@@ -261,13 +261,14 @@ func inspectRepoHooks(ctx context.Context, git *gitexec.Client, repoDir, globalH
 		st.Issues = append(st.Issues, ".pre-commit-config.yaml present but .git/hooks/pre-commit not installed (run: repokeel hooks install-repo)")
 	}
 	if st.HasPreCommitConfig {
-		ids, err := UnstagedGitleaksHooks(filepath.Join(repoDir, ".pre-commit-config.yaml"))
+		issues, err := GitleaksHookIssues(filepath.Join(repoDir, ".pre-commit-config.yaml"))
 		if err != nil {
 			st.Issues = append(st.Issues, ".pre-commit-config.yaml unreadable: "+err.Error())
 		}
-		for _, id := range ids {
-			st.Issues = append(st.Issues, "hook "+id+" in .pre-commit-config.yaml doesn't scan the changes being committed (use: gitleaks git --staged --redact, or remove it, since the global hook already does that)")
-		}
+		st.Issues = append(st.Issues, issues...)
+	}
+	if issue := GitleaksConfigIssue(ctx, runner, repoDir); issue != "" {
+		st.Issues = append(st.Issues, issue)
 	}
 	if val, ok, _ := git.ConfigGet(ctx, repoDir, "local", "core.hooksPath"); ok && val != "" {
 		if filepath.Clean(expandTilde(val, home)) != filepath.Clean(globalHooksDir) {
