@@ -19,6 +19,30 @@ type Config struct {
 	Hooks HooksConfig `yaml:"hooks" json:"hooks,omitempty"`
 	PR    PRConfig    `yaml:"pr" json:"pr,omitempty"`
 	Init  InitConfig  `yaml:"init" json:"init,omitempty"`
+
+	Release ReleaseConfig `yaml:"release" json:"release,omitempty"`
+}
+
+// ReleaseConfig holds settings for `release brief`.
+type ReleaseConfig struct {
+	// Repos is keyed by "owner/repo", case-insensitive.
+	Repos map[string]RepoReleaseConfig `yaml:"repos" json:"repos,omitempty"`
+}
+
+// RepoReleaseConfig replaces the built-in critical paths for one repository.
+type RepoReleaseConfig struct {
+	// CriticalPaths maps a label to a regular expression for changed files.
+	CriticalPaths map[string]string `yaml:"critical_paths" json:"critical_paths,omitempty"`
+}
+
+// CriticalPaths returns the paths set for ownerRepo, or nil to use the built-in ones.
+func (r ReleaseConfig) CriticalPaths(ownerRepo string) map[string]string {
+	for name, c := range r.Repos {
+		if strings.EqualFold(name, ownerRepo) && len(c.CriticalPaths) > 0 {
+			return c.CriticalPaths
+		}
+	}
+	return nil
 }
 
 // AuditConfig holds optional org-audit defaults.
