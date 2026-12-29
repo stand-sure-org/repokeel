@@ -26,6 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Agent ledger hooks**: `pre-commit.d/90-ledger-add`, `post-commit.d/10-ledger-finalize` and `post-rewrite.d/10-ledger-rewrite` are now part of the embedded hooks, so they are tested and `hooks install-global` installs them. They do nothing without `~/.claude/scripts/claude-ledger`.
 
+- **`scripts/test-macos.sh <pr-number> [--post]`**: Runs vet and the tests on a maintainer's Mac against a pull request's exact head commit, and can record the result as a `macos-local` commit status. Refuses pull requests from forks.
+
 ### Fixed
 - **Secrets could be committed past a repository's own gitleaks hook**: `pre-commit.d/20-gitleaks` stood aside whenever the repository had a pre-commit hook id starting with `gitleaks`, even one that runs `gitleaks detect` (committed history), `gitleaks protect` without `--staged` (unstaged changes), or only checks that gitleaks is installed. It now always scans the staged changes, and `hooks doctor <path>` flags such hooks.
 - **Agent ledger lost or misplaced entries**: An old entry that was never finalized could swallow later commits to the same files, or be given their SHA and break the hash chain. `ledger-add` now records which entry and staged content belong to the commit, and `ledger-finalize` checks that record, so amends, cherry-picks and refused commits no longer take another commit's entry. The hooks no longer write to a sealed chain when finalizing, or change the hashes of a chain that fails verification.

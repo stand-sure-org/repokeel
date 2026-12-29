@@ -18,6 +18,10 @@ make test         # go test -race -count=1 ./...
 make build        # builds ./repokeel
 ```
 
+### macOS results without waiting for a hosted runner
+
+`scripts/test-macos.sh <pr-number>` runs vet and the tests on your Mac, against the pull request's exact head commit in a temporary worktree. Add `--post` to record the result on that commit as the `macos-local` status. It refuses pull requests from forks, because their code would run with your account's access. It adds to the hosted macOS check and doesn't replace it.
+
 ## Coding & Testing Guidelines
 
 - Format all Go code with `gofmt`.
