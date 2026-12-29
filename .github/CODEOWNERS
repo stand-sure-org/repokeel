@@ -1,1 +1,6 @@
 * @stand-sure-org/maintainers
+
+# Paths that run code on contributors' machines or in CI, or that the owner manages directly.
+# Keep these last: the last matching line wins.
+/.github/          @stand-sure-org-owner
+/.goreleaser.yaml  @stand-sure-org-owner
