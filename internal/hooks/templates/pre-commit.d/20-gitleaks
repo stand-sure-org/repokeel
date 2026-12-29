@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Global check: scan staged changes for hardcoded secrets with gitleaks.
+# Always runs, even when the repo has its own gitleaks hook: many of those (`gitleaks detect`, or
+# `gitleaks protect` without --staged) don't scan the changes being committed.
 # Opt-out per repo: git config --local hooks.gitleaks false
 # Opt-out one-shot: SKIP=gitleaks git commit ...
 set -euo pipefail
@@ -19,17 +21,6 @@ fi
 
 if [[ "$(git config --bool --get hooks.gitleaks 2>/dev/null || echo true)" == "false" ]]; then
   exit 0
-fi
-
-# Deduplicate: if this repo has an installed local pre-commit framework hook AND
-# .pre-commit-config.yaml already configures a gitleaks hook, let local pre-commit run it.
-GIT_COMMON_DIR="$(git rev-parse --git-common-dir)"
-LOCAL_HOOK="$GIT_COMMON_DIR/hooks/pre-commit"
-if [[ -f ".pre-commit-config.yaml" && -x "$LOCAL_HOOK" ]]; then
-  if grep -q 'pre-commit' "$LOCAL_HOOK" 2>/dev/null \
-     && grep -Eq '^[[:space:]]*-[[:space:]]+id:[[:space:]]*gitleaks([[:space:]]|$|-)' .pre-commit-config.yaml 2>/dev/null; then
-    exit 0
-  fi
 fi
 
 if ! command -v gitleaks >/dev/null 2>&1; then

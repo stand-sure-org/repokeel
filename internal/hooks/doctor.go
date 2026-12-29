@@ -260,6 +260,15 @@ func inspectRepoHooks(ctx context.Context, git *gitexec.Client, repoDir, globalH
 	if st.HasPreCommitConfig && !st.LocalPreCommitReady {
 		st.Issues = append(st.Issues, ".pre-commit-config.yaml present but .git/hooks/pre-commit not installed (run: repokeel hooks install-repo)")
 	}
+	if st.HasPreCommitConfig {
+		ids, err := UnstagedGitleaksHooks(filepath.Join(repoDir, ".pre-commit-config.yaml"))
+		if err != nil {
+			st.Issues = append(st.Issues, ".pre-commit-config.yaml unreadable: "+err.Error())
+		}
+		for _, id := range ids {
+			st.Issues = append(st.Issues, "hook "+id+" in .pre-commit-config.yaml doesn't scan the changes being committed (use: gitleaks git --staged --redact, or remove it, since the global hook already does that)")
+		}
+	}
 	if val, ok, _ := git.ConfigGet(ctx, repoDir, "local", "core.hooksPath"); ok && val != "" {
 		if filepath.Clean(expandTilde(val, home)) != filepath.Clean(globalHooksDir) {
 			st.Issues = append(st.Issues, "local core.hooksPath="+val+" overrides the global hooks, so they never run here; unless the project manages its own hooks (husky and the like), run: git config --local --unset core.hooksPath")
