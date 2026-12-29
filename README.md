@@ -183,7 +183,7 @@ sudo install -o root -g wheel -m 755 ./my-post-merge-script /etc/repokeel/on-mer
 `repokeel hooks install-global` manages a modular `~/.config/git/hooks/` layout that runs global checks first and then chains to each repository's local `.git/hooks/<stage>` (worktree-safe via `--git-common-dir`):
 
 - `pre-commit.d/10-default-branch` — prevents accidental direct commits to the default branch
-- `pre-commit.d/20-gitleaks` — runs `gitleaks` on staged changes (automatically deduplicated when local `pre-commit` already runs gitleaks)
+- `pre-commit.d/20-gitleaks` — runs `gitleaks` on staged changes, even when the repository has its own gitleaks hook, since many of those don't scan what is being committed (`hooks doctor <path>` flags them)
 - `pre-commit.d/25-no-gitleaks-bypass` — blocks unreviewed inline gitleaks allow directives and `.gitleaksignore` edits
 - `pre-commit.d/30-conflict-markers` — blocks unresolved merge conflict markers
 - `pre-commit.d/35-sensitive-files` — blocks committing private keys, `.env` secrets, and credentials
