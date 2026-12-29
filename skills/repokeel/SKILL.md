@@ -34,6 +34,7 @@ Single-binary Go CLI for GitHub repository governance, security posture, central
 
 ### API Key Diagnosis
 - `repokeel keycheck [SECRET_NAME] [--paid] [--json]` — Say why an Anthropic API key does or doesn't work. Pass the secret's name, never the key. Free calls only unless `--paid`; exit codes `3`–`5` and `7`–`9` name the cause.
+- `repokeel release brief <owner/repo> [--from tag] [--to ref] [--version x.y.z] [--json]` — One read-only page for the person deciding whether to tag a release. Exit 1 means hold. Show the page to the human; **agents never create or push the tag**.
 
 ## Security Rules for Agents
 1. Never bypass Git hooks (`--no-verify`, `SKIP=`, `ALLOW_*=`, or editing `~/.config/git/hooks`).

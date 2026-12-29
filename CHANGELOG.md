@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **`release brief <owner/repo>`**: One read-only page to read before tagging a release. It lists merges without an approval or with failed checks, critical files, upgrade notes, checks that passed on the exact commit or only on an earlier one, and what pull requests say was not tried. It recommends hold, your call or go, and calls anything it can't find out unknown. Critical paths can be set per repository in the config.
 - **`keycheck [SECRET_NAME]`**: Says why an Anthropic API key does or doesn't work, with a distinct exit code for each cause and the workspace and organization it belongs to. Reads the key from fnox or the environment, uses free calls unless `--paid`, and never shows more than the key's last 4 characters.
 - **`audit` workflow policy**: Optional `audit.workflow_policy` config that reports workflow steps running a restricted action directly and jobs calling reusable workflows from owners outside an allowlist. Off by default, with no extra API calls until configured.
 - **`spec-guard`**: Claude Code hook that asks before an agent changes a constitution or witness, or marks work done without a recorded command and its output. Includes `--print-settings` and a `--self-test` that runs the installed hooks and reports managed settings that would make Claude Code ignore them.
