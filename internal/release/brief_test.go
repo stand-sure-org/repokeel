@@ -138,6 +138,17 @@ func TestCleanReleaseIsGo(t *testing.T) {
 	}
 }
 
+func TestConfiguredTagCommand(t *testing.T) {
+	b := newWorld().build(t, func(o *Options) { o.TagCommand = "owner-tag {version} {commit} # {repo}" })
+	if want := "owner-tag 1.2.4 " + target + " # o/r"; b.TagCommand() != want {
+		t.Errorf("got %q, want %q", b.TagCommand(), want)
+	}
+	b.Verdict = Hold
+	if got := b.TagCommand(); got != "" {
+		t.Errorf("a hold must not suggest a command, got %q", got)
+	}
+}
+
 func TestBlockers(t *testing.T) {
 	cases := map[string]struct {
 		change func(world)

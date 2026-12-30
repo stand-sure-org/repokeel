@@ -37,6 +37,8 @@ type Options struct {
 	To        string // branch, tag or SHA; empty means the default branch
 	Version   string // empty means suggest one
 	Critical  map[string]string
+	// TagCommand replaces the suggested git command: {version}, {commit} and {repo} are filled in.
+	TagCommand string
 }
 
 // Merge is one step on the default branch since the last release.
@@ -74,6 +76,8 @@ type Brief struct {
 	Upgrade     []string            `json:"upgrade_notes,omitempty"`
 	Passed      []string            `json:"checks_passed_on_target,omitempty"`
 	EarlierOnly []Earlier           `json:"passed_on_earlier_commit_only,omitempty"`
+
+	tagCommand string
 }
 
 // DefaultCritical maps a label to a pattern for paths that deserve a look.
@@ -128,7 +132,7 @@ func Build(ctx context.Context, gh *ghclient.Client, o Options) (*Brief, error) 
 	if err != nil {
 		return nil, fmt.Errorf("list tags: %w", err)
 	}
-	b := &Brief{Repo: o.Org + "/" + o.Repo, Target: target.SHA, Critical: map[string][]string{}}
+	b := &Brief{Repo: o.Org + "/" + o.Repo, Target: target.SHA, Critical: map[string][]string{}, tagCommand: o.TagCommand}
 	from, err := pickFrom(tags, o.From, target.SHA)
 	if err != nil {
 		return nil, err
@@ -574,6 +578,9 @@ func (b *Brief) decide() {
 func (b *Brief) TagCommand() string {
 	if b.Verdict == Hold || !versionRE.MatchString(b.Version) {
 		return ""
+	}
+	if b.tagCommand != "" {
+		return strings.NewReplacer("{version}", b.Version, "{commit}", b.Target, "{repo}", b.Repo).Replace(b.tagCommand)
 	}
 	return fmt.Sprintf("git tag -a %s %s -m %q && git push origin %s", b.Version, b.Target, b.Version, b.Version)
 }

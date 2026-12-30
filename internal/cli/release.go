@@ -40,7 +40,8 @@ Exit codes: 0 go or your call, 1 hold or the facts couldn't be read, 2 usage.`,
 			}
 			b, err := release.Build(cmd.Context(), ghclient.New(runner), release.Options{
 				Org: org, Repo: repo, From: from, To: to, Version: version,
-				Critical: gf.Config.Release.CriticalPaths(org + "/" + repo),
+				Critical:   gf.Config.Release.CriticalPaths(org + "/" + repo),
+				TagCommand: gf.Config.Release.TagCommand,
 			})
 			if err != nil {
 				return output.WithCode(output.ExitDriftOrFailed, err)

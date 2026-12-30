@@ -76,8 +76,10 @@ type RepoAuditReport struct {
 	DeclaredNotObserved []string          `json:"declared_not_observed,omitempty"`
 	WorkflowFindings    []WorkflowFinding `json:"workflow_findings,omitempty"`
 	WorkflowScanError   string            `json:"workflow_scan_error,omitempty"`
-	HasDrift            bool              `json:"has_drift"`
-	Error               string            `json:"error,omitempty"`
+	// Admin says whether the signed-in account administers the repo; nil when unknown.
+	Admin    *bool  `json:"admin,omitempty"`
+	HasDrift bool   `json:"has_drift"`
+	Error    string `json:"error,omitempty"`
 }
 
 // Options configures an audit run.
@@ -118,45 +120,46 @@ func (o Options) repoCheckPolicy(repo string) RepoCheckPolicy {
 // Auditor orchestrates GitHub governance and security audits.
 type Auditor struct {
 	GH *ghclient.Client
+	// orgRulesets caches organization ruleset details, which every repo would re-read.
+	orgRulesets sync.Map
 }
+
+// rulesetsUnknown is the RulesetStatus when the rulesets could not all be read.
+const rulesetsUnknown = "unknown"
 
 // NewAuditor creates an Auditor backed by gh.
 func NewAuditor(gh *ghclient.Client) *Auditor {
 	return &Auditor{GH: gh}
 }
 
-type orgBaseline struct {
-	ruleTypes    map[string]bool
-	bypassActors []ghclient.BypassActor
-}
-
-func (a *Auditor) loadOrgBaseline(ctx context.Context, org string) orgBaseline {
-	out := orgBaseline{ruleTypes: make(map[string]bool)}
-	summaries, err := a.GH.ListOrgRulesets(ctx, org)
-	if err != nil {
-		return out
-	}
-	seenBypass := make(map[string]bool)
+// orgRuleTypes returns the rule types that active organization branch rulesets apply to
+// repo. It reads them through the repository, because listing them on the organization
+// takes an organization owner.
+func (a *Auditor) orgRuleTypes(ctx context.Context, org, repo string, summaries []ghclient.RulesetSummary) (map[string]bool, error) {
+	types := make(map[string]bool)
 	for _, s := range summaries {
-		if s.Target != "branch" {
+		if s.SourceType != "Organization" || s.Target != "branch" {
 			continue
 		}
-		detail, err := a.GH.GetOrgRuleset(ctx, org, s.ID)
-		if err != nil {
+		key := fmt.Sprintf("%s/%d", strings.ToLower(org), s.ID)
+		var detail ghclient.RulesetDetail
+		if cached, ok := a.orgRulesets.Load(key); ok {
+			detail = cached.(ghclient.RulesetDetail)
+		} else {
+			var err error
+			if detail, err = a.GH.GetRepoRuleset(ctx, org, repo, s.ID); err != nil {
+				return nil, err
+			}
+			a.orgRulesets.Store(key, detail)
+		}
+		if detail.Enforcement != "active" {
 			continue
 		}
 		for _, r := range detail.Rules {
-			out.ruleTypes[r.Type] = true
-		}
-		for _, b := range detail.BypassActors {
-			key := fmt.Sprintf("%s:%d:%s", b.ActorType, b.ActorID, b.BypassMode)
-			if !seenBypass[key] {
-				seenBypass[key] = true
-				out.bypassActors = append(out.bypassActors, b)
-			}
+			types[r.Type] = true
 		}
 	}
-	return out
+	return types, nil
 }
 
 // AuditRepos audits specific named repositories, or all non-archived repos in opts.Org when repos is empty.
@@ -177,8 +180,6 @@ func (a *Auditor) AuditRepos(ctx context.Context, opts Options, repos []string) 
 		}
 		opts.Matcher = m
 	}
-
-	baseline := a.loadOrgBaseline(ctx, opts.Org)
 
 	var targets []ghclient.Repo
 	if len(repos) == 0 {
@@ -230,7 +231,7 @@ func (a *Auditor) AuditRepos(ctx context.Context, opts Options, repos []string) 
 				return
 			}
 			defer func() { <-sem }()
-			reports[idx] = a.auditOne(ctx, opts, baseline, repo)
+			reports[idx] = a.auditOne(ctx, opts, repo)
 		}(i, target)
 	}
 	wg.Wait()
@@ -256,11 +257,10 @@ func (a *Auditor) AuditRepo(ctx context.Context, opts Options, repoName string) 
 	if err != nil {
 		return RepoAuditReport{}, err
 	}
-	baseline := a.loadOrgBaseline(ctx, opts.Org)
-	return a.auditOne(ctx, opts, baseline, repo), nil
+	return a.auditOne(ctx, opts, repo), nil
 }
 
-func (a *Auditor) auditOne(ctx context.Context, opts Options, baseline orgBaseline, repo ghclient.Repo) RepoAuditReport {
+func (a *Auditor) auditOne(ctx context.Context, opts Options, repo ghclient.Repo) RepoAuditReport {
 	rep := RepoAuditReport{
 		Org:           opts.Org,
 		Repo:          repo.Name,
@@ -289,6 +289,10 @@ func (a *Auditor) auditOne(ctx context.Context, opts Options, baseline orgBaseli
 		}
 	}
 
+	if repo.Permissions != nil {
+		rep.Admin = &repo.Permissions.Admin
+	}
+
 	// 1. Standard repo settings drift
 	rep.SettingsDrift = computeSettingsDrift(repo)
 
@@ -296,7 +300,7 @@ func (a *Auditor) auditOne(ctx context.Context, opts Options, baseline orgBaseli
 	rep.Security = a.auditSecurity(ctx, opts.Org, repo)
 
 	// 3. Repo rulesets & required checks
-	rulesetStatus, requiredChecks, redundant := a.auditRulesets(ctx, opts.Org, repo.Name, baseline)
+	rulesetStatus, requiredChecks, redundant := a.auditRulesets(ctx, opts.Org, repo.Name)
 	rep.RulesetStatus = rulesetStatus
 	rep.RequiredChecks = requiredChecks
 	rep.RedundantRulesets = redundant
@@ -324,6 +328,7 @@ func (a *Auditor) auditOne(ctx context.Context, opts Options, baseline orgBaseli
 		len(rep.DeclaredNotRequired) > 0 ||
 		len(rep.WorkflowFindings) > 0 ||
 		rep.WorkflowScanError != "" ||
+		rep.RulesetStatus == rulesetsUnknown ||
 		strings.HasPrefix(rep.RulesetStatus, "baseline-only")
 
 	return rep
@@ -409,10 +414,10 @@ func parseFeatureState(raw string) ControlState {
 	}
 }
 
-func (a *Auditor) auditRulesets(ctx context.Context, org, repo string, baseline orgBaseline) (string, []string, []RulesetRef) {
+func (a *Auditor) auditRulesets(ctx context.Context, org, repo string) (string, []string, []RulesetRef) {
 	summaries, err := a.GH.ListRepoRulesets(ctx, org, repo)
 	if err != nil {
-		return "unknown", nil, nil
+		return rulesetsUnknown, nil, nil
 	}
 	var repoBranchIDs []int
 	for _, s := range summaries {
@@ -423,6 +428,10 @@ func (a *Auditor) auditRulesets(ctx context.Context, org, repo string, baseline 
 	if len(repoBranchIDs) == 0 {
 		return "org-only", nil, nil
 	}
+	orgTypes, err := a.orgRuleTypes(ctx, org, repo, summaries)
+	if err != nil {
+		return rulesetsUnknown, nil, nil
+	}
 
 	reqSet := make(map[string]bool)
 	extraRuleTypes := make(map[string]bool)
@@ -432,7 +441,7 @@ func (a *Auditor) auditRulesets(ctx context.Context, org, repo string, baseline 
 	for _, id := range repoBranchIDs {
 		detail, err := a.GH.GetRepoRuleset(ctx, org, repo, id)
 		if err != nil {
-			continue
+			return rulesetsUnknown, nil, nil
 		}
 		thisHasReqChecks := false
 		thisHasExtra := false
@@ -440,7 +449,7 @@ func (a *Auditor) auditRulesets(ctx context.Context, org, repo string, baseline 
 			if rule.Type == "required_status_checks" {
 				hasReqChecksRule = true
 				thisHasReqChecks = true
-			} else if !baseline.ruleTypes[rule.Type] {
+			} else if !orgTypes[rule.Type] {
 				extraRuleTypes[rule.Type] = true
 				thisHasExtra = true
 			}

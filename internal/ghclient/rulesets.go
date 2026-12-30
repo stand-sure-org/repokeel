@@ -42,27 +42,19 @@ type RequiredStatusCheck struct {
 
 // RulesetDetail represents full details of an org or repo ruleset.
 type RulesetDetail struct {
-	ID           int             `json:"id"`
-	Name         string          `json:"name"`
-	Target       string          `json:"target"`
-	Enforcement  string          `json:"enforcement"`
-	SourceType   string          `json:"source_type"`
+	ID          int    `json:"id"`
+	Name        string `json:"name"`
+	Target      string `json:"target"`
+	Enforcement string `json:"enforcement"`
+	SourceType  string `json:"source_type"`
+	// BypassActors is nil when GitHub hides it, as it does from accounts that can't edit
+	// the ruleset, and empty when nobody may bypass it.
 	BypassActors []BypassActor   `json:"bypass_actors"`
 	Conditions   json.RawMessage `json:"conditions,omitempty"`
 	Rules        []RulesetRule   `json:"rules"`
 }
 
-// ListOrgRulesets lists all rulesets defined on org.
-func (c *Client) ListOrgRulesets(ctx context.Context, org string) ([]RulesetSummary, error) {
-	if err := ValidateIdent("org", org); err != nil {
-		return nil, err
-	}
-	var out []RulesetSummary
-	err := c.apiJSON(ctx, "GET", fmt.Sprintf("orgs/%s/rulesets", org), nil, &out)
-	return out, err
-}
-
-// GetOrgRuleset fetches full details for an org ruleset.
+// GetOrgRuleset fetches full details for an org ruleset. It takes an organization owner.
 func (c *Client) GetOrgRuleset(ctx context.Context, org string, id int) (RulesetDetail, error) {
 	if err := ValidateIdent("org", org); err != nil {
 		return RulesetDetail{}, err
@@ -72,7 +64,8 @@ func (c *Client) GetOrgRuleset(ctx context.Context, org string, id int) (Ruleset
 	return out, err
 }
 
-// ListRepoRulesets lists rulesets attached to a repository (filtered by caller for SourceType == "Repository").
+// ListRepoRulesets lists the rulesets that apply to a repository, its organization's included
+// (see SourceType).
 func (c *Client) ListRepoRulesets(ctx context.Context, org, repo string) ([]RulesetSummary, error) {
 	if err := ValidateIdent("org", org); err != nil {
 		return nil, err
