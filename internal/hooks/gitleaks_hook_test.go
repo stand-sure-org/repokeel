@@ -1,12 +1,14 @@
 package hooks_test
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/stand-sure-org/repokeel/internal/execx"
 	"github.com/stand-sure-org/repokeel/internal/hooks"
 )
 
@@ -69,23 +71,40 @@ func TestGitleaksHookNeverStandsAside(t *testing.T) {
 	}
 }
 
-func TestUnstagedGitleaksHooks(t *testing.T) {
-	const upstream = "https://github.com/gitleaks/gitleaks"
+func TestGitleaksHookIssues(t *testing.T) {
+	const (
+		upstream = "https://github.com/gitleaks/gitleaks"
+		unstaged = "doesn't scan the changes being committed"
+		names    = "pass_filenames: false"
+		docker   = "can't read a git worktree"
+	)
 	for _, tc := range []struct {
-		name, repo, hook string
-		want             bool
+		name, repo, hook, want string
 	}{
-		{"detect reads history", "local", `{id: gitleaks, entry: gitleaks, args: [detect, --baseline-path, gitleaks-report.json]}`, true},
-		{"plain protect", "local", `{id: gitleaks, entry: gitleaks, args: [protect]}`, true},
-		{"docker entry override", upstream, `{id: gitleaks-docker, entry: zricethezav/gitleaks protect}`, true},
-		{"git without --staged", "local", `{id: secrets, entry: gitleaks --no-banner git}`, true},
-		{"inside a shell", "local", `{id: gitleaks, entry: bash, args: [-c, "gitleaks detect -v"]}`, true},
-		{"upstream default", upstream, `{id: gitleaks}`, false},
-		{"git --staged", "local", `{id: gitleaks, entry: gitleaks, args: [git, --staged, --redact]}`, false},
-		{"protect --staged", "local", `{id: gitleaks, entry: gitleaks protect --staged}`, false},
-		{"detect on files", "local", `{id: gitleaks, entry: gitleaks detect --no-git}`, false},
-		{"install check", "local", `{id: gitleaks-check, entry: bash, args: [-c, "command -v gitleaks >/dev/null || exit 1"]}`, false},
-		{"other hook", "local", `{id: shellcheck, entry: shellcheck}`, false},
+		{"detect reads history", "local", `{id: gitleaks, entry: gitleaks, args: [detect, --baseline-path, gitleaks-report.json]}`, unstaged},
+		{"plain protect", "local", `{id: gitleaks, entry: gitleaks, args: [protect]}`, unstaged},
+		{"docker entry override", upstream, `{id: gitleaks-docker, entry: zricethezav/gitleaks protect}`, unstaged},
+		{"tagged image", "local", `{id: secrets, language: docker_image, entry: "ghcr.io/gitleaks/gitleaks:v8.24.2 detect"}`, unstaged},
+		{"git without --staged", "local", `{id: secrets, entry: gitleaks --no-banner git}`, unstaged},
+		{"flag with a value first", "local", `{id: secrets, entry: gitleaks --config x.toml detect}`, unstaged},
+		{"inside a shell", "local", `{id: gitleaks, entry: bash, args: [-c, "gitleaks detect -v"]}`, unstaged},
+
+		{"git --staged given file names", "local", `{id: gitleaks, entry: gitleaks, args: [git, --staged, --redact]}`, names},
+		{"file names asked for", "local", `{id: gitleaks, entry: gitleaks git --staged, pass_filenames: true}`, names},
+		{"upstream system hook", upstream, `{id: gitleaks-system}`, names},
+
+		{"upstream docker hook", upstream, `{id: gitleaks-docker}`, docker},
+		{"own docker hook", "local", `{id: secrets, language: docker_image, entry: zricethezav/gitleaks git --staged, pass_filenames: false}`, docker},
+
+		{"upstream default", upstream, `{id: gitleaks}`, ""},
+		{"upstream default, .git URL", upstream + ".git", `{id: gitleaks, args: [--no-banner]}`, ""},
+		{"git --staged", "local", `{id: gitleaks, entry: gitleaks, args: [git, --staged, --redact], pass_filenames: false}`, ""},
+		{"shell ignores the names", "local", `{id: gitleaks, entry: bash, args: [-c, "gitleaks git --staged"]}`, ""},
+		{"protect ignores the names", "local", `{id: gitleaks, entry: gitleaks protect --staged}`, ""},
+		{"detect on files", "local", `{id: gitleaks, entry: gitleaks detect --no-git}`, ""},
+		{"install check", "local", `{id: gitleaks-check, entry: bash, args: [-c, "command -v gitleaks >/dev/null || exit 1"]}`, ""},
+		{"other docker hook", "local", `{id: hadolint, language: docker_image, entry: hadolint/hadolint}`, ""},
+		{"other hook", "local", `{id: shellcheck, entry: shellcheck}`, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := filepath.Join(t.TempDir(), ".pre-commit-config.yaml")
@@ -93,11 +112,74 @@ func TestUnstagedGitleaksHooks(t *testing.T) {
 			if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			got, err := hooks.UnstagedGitleaksHooks(p)
-			if err != nil || (len(got) == 1) != tc.want {
-				t.Fatalf("got %v, err %v, want flagged=%v", got, err, tc.want)
+			got, err := hooks.GitleaksHookIssues(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.want == "" && len(got) != 0 {
+				t.Fatalf("got %q, want no issue", got)
+			}
+			if tc.want != "" && (len(got) != 1 || !strings.Contains(got[0], tc.want)) {
+				t.Fatalf("got %q, want one issue containing %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestGitleaksConfigIssue uses the real gitleaks: the point of the check is what
+// gitleaks does with a config, not what the file looks like.
+func TestGitleaksConfigIssue(t *testing.T) {
+	if _, err := exec.LookPath("gitleaks"); err != nil {
+		t.Skip("gitleaks not available")
+	}
+	const ruleless, broken = "misses", "can't load"
+	for name, tc := range map[string]struct {
+		files map[string]string
+		want  string
+	}{
+		"no config":           {nil, ""},
+		"defaults extended":   {map[string]string{".gitleaks.toml": "[extend]\nuseDefault = true\n"}, ""},
+		"defaults via a file": {map[string]string{".gitleaks.toml": "[extend]\npath = \"base.toml\"\n", "base.toml": "[extend]\nuseDefault = true\n"}, ""},
+		"only an allowlist":   {map[string]string{".gitleaks.toml": "[allowlist]\npaths = ['tests/']\n"}, ruleless},
+		"only its own rule":   {map[string]string{".gitleaks.toml": "[[rules]]\nid = \"a\"\nregex = 'zzz'\n"}, ruleless},
+		"empty":               {map[string]string{".gitleaks.toml": ""}, ruleless},
+		"invalid":             {map[string]string{".gitleaks.toml": "x = [\n"}, broken},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			for file, body := range tc.files {
+				if err := os.WriteFile(filepath.Join(dir, file), []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got := hooks.GitleaksConfigIssue(context.Background(), execx.OSRunner{}, dir)
+			if (got == "") != (tc.want == "") || !strings.Contains(got, tc.want) {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDoctorFlagsRulelessGitleaksConfig(t *testing.T) {
+	repo := doctorRepo(t)
+	if err := os.WriteFile(filepath.Join(repo, ".gitleaks.toml"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	base := doctorRunner("")
+	for exitCode, want := range map[int]string{0: "misses", 1: "can't load", 3: "", -1: ""} {
+		runner := &execx.FakeRunner{Handler: func(ctx context.Context, call execx.Call) (execx.Result, error) {
+			if call.Name == "gitleaks" && len(call.Args) > 0 && call.Args[0] == "stdin" {
+				if filepath.Base(call.Dir) != filepath.Base(repo) || !strings.Contains(call.Stdin, "ghp_") {
+					t.Errorf("unexpected probe: dir %q, stdin %q", call.Dir, call.Stdin)
+				}
+				return execx.Result{ExitCode: exitCode}, os.ErrNotExist
+			}
+			return base.Handler(ctx, call)
+		}}
+		st := runRepoDoctor(t, runner, repo, "/home/x/.config/git/hooks")
+		if got := hasIssue(st, ".gitleaks.toml"); got != (want != "") || (want != "" && !hasIssue(st, want)) {
+			t.Errorf("exit %d: got %v, want %q", exitCode, st.Issues, want)
+		}
 	}
 }
 
