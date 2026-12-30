@@ -98,6 +98,18 @@ Add `--json` to any subcommand for structured JSON output on stdout.
 
 ---
 
+### Which GitHub account it needs
+
+`repokeel` uses whatever account `gh` is signed in as, and most of it works without owner rights:
+
+| Command | Needs |
+|---|---|
+| `audit`, `release brief`, `pr` | Read access. Organization rulesets are read through each repository, so no organization owner is needed |
+| `fix` (dry run), `fix --callers --apply` | Write access |
+| `fix --apply` for settings, security, checks or rulesets | Repository admin. Without it, `fix` stops before changing anything. Creating a repository's first required-checks ruleset also takes an organization owner, if the organization has branch rulesets, to copy who may bypass them |
+
+---
+
 ## Configuration (`~/.config/repokeel/config.yaml`)
 
 `repokeel` works with zero configuration using generic open-source defaults. You can optionally place personal or organization defaults in `~/.config/repokeel/config.yaml` (or set `$REPOKEEL_CONFIG` / `--config`):
@@ -160,6 +172,13 @@ init:
   # Optional org reusable workflows per project type (otherwise self-contained CI is generated)
   reusable_workflows:
     go: "your-org/ci/.github/workflows/go.yml@<40-char-commit-sha>"
+```
+
+If only an owner account may push tags, `release.tag_command` sets the command `release brief` shows instead of `git tag … && git push …`. It must contain `{version}`; `{commit}` and `{repo}` are optional:
+
+```yaml
+release:
+  tag_command: "my-owner-tag-script {version}"
 ```
 
 The workflow policy reads `.github/workflows/*.yml` and `*.yaml` on each repo's default branch. Matches appear in a `Workflows` column and as `workflow_findings` in JSON, and count as drift. So do files that can't be parsed and scans that fail. It can't tell whether a workflow is disabled in GitHub, so disabled ones are reported too, and it doesn't look inside composite actions.

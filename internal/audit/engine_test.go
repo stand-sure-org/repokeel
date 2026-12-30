@@ -28,14 +28,6 @@ func buildFixtureRunner() *execx.FakeRunner {
 			}
 
 			switch endpoint {
-			case "orgs/acme-org/rulesets":
-				return execx.Result{Stdout: `[{"id": 1, "name": "main", "target": "branch", "source_type": "Organization"}]`}, nil
-			case "orgs/acme-org/rulesets/1":
-				return execx.Result{Stdout: `{
-					"id": 1, "name": "main", "target": "branch", "enforcement": "active",
-					"bypass_actors": [{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}],
-					"rules": [{"type": "deletion"}, {"type": "non_fast_forward"}, {"type": "pull_request"}]
-				}`}, nil
 			case "repos/acme-org/demo":
 				return execx.Result{Stdout: `{
 					"name": "demo", "default_branch": "main", "visibility": "private",
@@ -213,7 +205,7 @@ func TestAuditOrgFetchesFullRepoSettings(t *testing.T) {
 				return execx.Result{}, nil
 			case "repos/acme-org/clean-repo/code-security-configuration":
 				return execx.Result{ExitCode: 1, Stderr: "HTTP 404"}, errors.New("exit 1")
-			case "orgs/acme-org/rulesets", "repos/acme-org/clean-repo/rulesets", "repos/acme-org/clean-repo/pulls?state=closed&sort=updated&direction=desc&per_page=20":
+			case "repos/acme-org/clean-repo/rulesets", "repos/acme-org/clean-repo/pulls?state=closed&sort=updated&direction=desc&per_page=20":
 				return execx.Result{Stdout: `[]`}, nil
 			default:
 				return execx.Result{ExitCode: 1, Stderr: "unexpected: " + endpoint}, errors.New("unexpected")
@@ -279,10 +271,8 @@ func TestFixPruneRedundantRulesets(t *testing.T) {
 				return execx.Result{}, nil
 			}
 			switch endpoint {
-			case "orgs/acme-org/rulesets":
-				return execx.Result{Stdout: `[{"id": 1, "name": "main", "target": "branch", "source_type": "Organization"}]`}, nil
-			case "orgs/acme-org/rulesets/1":
-				return execx.Result{Stdout: `{"id": 1, "name": "main", "target": "branch", "rules": [{"type": "deletion"}, {"type": "non_fast_forward"}]}`}, nil
+			case "repos/acme-org/redundant/rulesets/1":
+				return execx.Result{Stdout: `{"id": 1, "name": "main", "target": "branch", "enforcement": "active", "source_type": "Organization", "rules": [{"type": "deletion"}, {"type": "non_fast_forward"}]}`}, nil
 			case "repos/acme-org/redundant":
 				return execx.Result{Stdout: `{
 					"name": "redundant", "default_branch": "main", "visibility": "private",
@@ -299,7 +289,7 @@ func TestFixPruneRedundantRulesets(t *testing.T) {
 			case "repos/acme-org/redundant/code-security-configuration":
 				return execx.Result{ExitCode: 1, Stderr: "HTTP 404"}, errors.New("exit 1")
 			case "repos/acme-org/redundant/rulesets":
-				return execx.Result{Stdout: `[{"id": 99, "name": "old-baseline", "target": "branch", "source_type": "Repository"}]`}, nil
+				return execx.Result{Stdout: `[{"id": 1, "name": "main", "target": "branch", "source_type": "Organization"}, {"id": 99, "name": "old-baseline", "target": "branch", "source_type": "Repository"}]`}, nil
 			case "repos/acme-org/redundant/rulesets/99":
 				return execx.Result{Stdout: `{"id": 99, "name": "old-baseline", "target": "branch", "source_type": "Repository", "rules": [{"type": "deletion"}]}`}, nil
 			case "repos/acme-org/redundant/pulls?state=closed&sort=updated&direction=desc&per_page=20":

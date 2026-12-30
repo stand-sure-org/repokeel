@@ -149,7 +149,9 @@ func newFixCmd(gf *GlobalFlags) *cobra.Command {
 				for _, u := range plan.CallerPRs {
 					fmt.Fprintf(w, "  Opened: %s\n", u)
 				}
-				if !apply {
+				if !apply && plan.NeedsAdmin {
+					fmt.Fprintf(w, "\nApplying these changes needs repository admin, which the account gh is using doesn't have.\n")
+				} else if !apply {
 					fmt.Fprintf(w, "\nRe-run with --apply to execute these changes.\n")
 				}
 			}
