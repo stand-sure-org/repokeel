@@ -62,6 +62,9 @@ func lookupTemplate(templates map[string]CallerTemplate, ref string) (CallerTemp
 
 // applyCallers opens one pull request per planned caller and records its URL.
 func (a *Auditor) applyCallers(ctx context.Context, opts FixOptions, rep RepoAuditReport, plan *GovernancePlan) error {
+	if len(plan.CallersToAdd) > 0 && a.GH.LacksWorkflowScope(ctx) {
+		return fmt.Errorf("the account gh is using lacks the workflow scope, which adding a workflow file needs; no branch was created (use another account, or run: gh auth refresh -s workflow)")
+	}
 	for _, add := range plan.CallersToAdd {
 		tmpl, _ := lookupTemplate(opts.CallerTemplates, add.Ref)
 		url, err := a.GH.OpenFilePullRequest(ctx, plan.Org, plan.Repo, ghclient.FilePullRequest{
