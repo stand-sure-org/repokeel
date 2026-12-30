@@ -163,3 +163,18 @@ func TestLoadHooksSkipRepos(t *testing.T) {
 		}
 	}
 }
+
+func TestTagCommandNeedsVersion(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	for content, ok := range map[string]bool{
+		"release:\n  tag_command: \"owner-tag {version}\"\n": true,
+		"release:\n  tag_command: owner-tag\n":               false,
+	} {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(path, true); (err == nil) != ok {
+			t.Errorf("%q: err = %v, want ok = %v", content, err, ok)
+		}
+	}
+}

@@ -36,16 +36,24 @@ type GovernancePlan struct {
 	CallersToAdd    []CallerAdd     `json:"callers_to_add,omitempty"`
 	CallerPRs       []string        `json:"caller_prs,omitempty"`
 	Skipped         []string        `json:"skipped,omitempty"`
+	// NeedsAdmin is set when the plan changes something only a repository admin can,
+	// and the signed-in account is not one.
+	NeedsAdmin bool `json:"needs_admin,omitempty"`
 }
 
-// HasChanges reports whether any remediation action is planned.
-func (p GovernancePlan) HasChanges() bool {
+// changesSettings reports whether any planned change needs repository admin.
+// Adding a workflow caller does not: it only opens a pull request.
+func (p GovernancePlan) changesSettings() bool {
 	return len(p.SettingsPatch) > 0 ||
 		!p.SecurityPatch.Empty() ||
 		len(p.ChecksToAdd) > 0 ||
 		len(p.ChecksToRemove) > 0 ||
-		len(p.RulesetsToPrune) > 0 ||
-		len(p.CallersToAdd) > 0
+		len(p.RulesetsToPrune) > 0
+}
+
+// HasChanges reports whether any remediation action is planned.
+func (p GovernancePlan) HasChanges() bool {
+	return p.changesSettings() || len(p.CallersToAdd) > 0
 }
 
 // FixOptions controls which remediation categories run and whether writes execute.
@@ -104,7 +112,9 @@ func (a *Auditor) PlanFix(ctx context.Context, opts FixOptions, repoName string)
 		}
 	}
 
-	if opts.Checks {
+	if opts.Checks && rep.RulesetStatus == rulesetsUnknown {
+		plan.Skipped = append(plan.Skipped, "required_checks: the rulesets could not be read")
+	} else if opts.Checks {
 		obsByName := make(map[string]CheckRunRef, len(rep.ObservedChecks))
 		for _, o := range rep.ObservedChecks {
 			obsByName[o.Name] = o
@@ -144,6 +154,7 @@ func (a *Auditor) PlanFix(ctx context.Context, opts FixOptions, repoName string)
 		}
 	}
 
+	plan.NeedsAdmin = plan.changesSettings() && rep.Admin != nil && !*rep.Admin
 	return plan, rep, nil
 }
 
@@ -155,6 +166,10 @@ func (a *Auditor) ApplyFix(ctx context.Context, opts FixOptions, repoName string
 	}
 	if !opts.Apply || !plan.HasChanges() {
 		return plan, nil
+	}
+
+	if plan.NeedsAdmin {
+		return plan, fmt.Errorf("%s/%s: these changes need repository admin, which the account gh is using doesn't have; nothing was changed (--callers alone doesn't need admin)", plan.Org, plan.Repo)
 	}
 
 	// 1. Apply standard repo settings + security_and_analysis PATCH
@@ -302,6 +317,9 @@ func (a *Auditor) applyRequiredChecks(ctx context.Context, plan GovernancePlan, 
 				if len(rule.Parameters) > 0 {
 					_ = json.Unmarshal(rule.Parameters, &existingParams)
 				}
+				if detail.BypassActors == nil {
+					return fmt.Errorf("ruleset %d (%s): GitHub didn't show who may bypass it, so updating it could remove them; not changed", detail.ID, detail.Name)
+				}
 				existingParams.RequiredStatusChecks = reqChecks
 				rawParams, err := json.Marshal(existingParams)
 				if err != nil {
@@ -322,10 +340,9 @@ func (a *Auditor) applyRequiredChecks(ctx context.Context, plan GovernancePlan, 
 	}
 
 	// Otherwise create a new dedicated required-checks ruleset inheriting org bypass actors.
-	baseline := a.loadOrgBaseline(ctx, plan.Org)
-	bypass := baseline.bypassActors
-	if bypass == nil {
-		bypass = []ghclient.BypassActor{}
+	bypass, err := a.orgBypassActors(ctx, plan.Org, summaries)
+	if err != nil {
+		return err
 	}
 	payload := map[string]any{
 		"name":          "required-checks",
@@ -349,4 +366,28 @@ func (a *Auditor) applyRequiredChecks(ctx context.Context, plan GovernancePlan, 
 		},
 	}
 	return a.GH.CreateRepoRuleset(ctx, plan.Org, plan.Repo, payload)
+}
+
+// orgBypassActors returns who may bypass the organization branch rulesets in summaries.
+// Failing to read them is an error: a ruleset created without them would lock those people out.
+func (a *Auditor) orgBypassActors(ctx context.Context, org string, summaries []ghclient.RulesetSummary) ([]ghclient.BypassActor, error) {
+	actors := []ghclient.BypassActor{}
+	for _, s := range summaries {
+		if s.SourceType != "Organization" || s.Target != "branch" {
+			continue
+		}
+		detail, err := a.GH.GetOrgRuleset(ctx, org, s.ID)
+		if err != nil {
+			return nil, fmt.Errorf("read who may bypass organization ruleset %d (%s), which takes an organization owner: %w", s.ID, s.Name, err)
+		}
+		if detail.BypassActors == nil {
+			return nil, fmt.Errorf("GitHub didn't show who may bypass organization ruleset %d (%s)", s.ID, s.Name)
+		}
+		for _, b := range detail.BypassActors {
+			if !slices.Contains(actors, b) {
+				actors = append(actors, b)
+			}
+		}
+	}
+	return actors, nil
 }

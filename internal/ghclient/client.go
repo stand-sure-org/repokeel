@@ -108,6 +108,13 @@ type Repo struct {
 	AllowUpdateBranch        bool                 `json:"allow_update_branch"`
 	WebCommitSignoffRequired bool                 `json:"web_commit_signoff_required"`
 	SecurityAndAnalysis      *SecurityAndAnalysis `json:"security_and_analysis,omitempty"`
+	// Permissions is what the signed-in account may do; nil when GitHub doesn't say.
+	Permissions *RepoPermissions `json:"permissions,omitempty"`
+}
+
+// RepoPermissions mirrors the parts of GitHub's repo permissions block that repokeel uses.
+type RepoPermissions struct {
+	Admin bool `json:"admin"`
 }
 
 // SecurityAndAnalysis mirrors GitHub's repo security_and_analysis JSON block.

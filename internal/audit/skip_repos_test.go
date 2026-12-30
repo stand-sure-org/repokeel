@@ -19,8 +19,6 @@ func skipFixture() *execx.FakeRunner {
 			switch {
 			case endpoint == "orgs/acme-org/repos?per_page=100":
 				return execx.Result{Stdout: `[[{"name": "keep-me"}, {"name": "Data-Store"}]]`}, nil
-			case endpoint == "orgs/acme-org/rulesets":
-				return execx.Result{Stdout: `[]`}, nil
 			case strings.HasPrefix(endpoint, "repos/acme-org/"):
 				rest := strings.TrimPrefix(endpoint, "repos/acme-org/")
 				if !strings.Contains(rest, "/") {

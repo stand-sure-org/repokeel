@@ -25,6 +25,9 @@ type Config struct {
 
 // ReleaseConfig holds settings for `release brief`.
 type ReleaseConfig struct {
+	// TagCommand is what `release brief` tells the reader to run, for example when only an
+	// owner account may push tags. {version}, {commit} and {repo} are filled in.
+	TagCommand string `yaml:"tag_command" json:"tag_command,omitempty"`
 	// Repos is keyed by "owner/repo", case-insensitive.
 	Repos map[string]RepoReleaseConfig `yaml:"repos" json:"repos,omitempty"`
 }
@@ -144,6 +147,9 @@ func Load(path string, explicit bool) (Config, error) {
 	cfg.Org = strings.TrimSpace(cfg.Org)
 	if err := cfg.Audit.validateRepos(); err != nil {
 		return Config{}, fmt.Errorf("config %s: %w", path, err)
+	}
+	if t := cfg.Release.TagCommand; t != "" && !strings.Contains(t, "{version}") {
+		return Config{}, fmt.Errorf("config %s: release.tag_command must contain {version}", path)
 	}
 	if err := cfg.Hooks.validateSkipRepos(); err != nil {
 		return Config{}, fmt.Errorf("config %s: %w", path, err)

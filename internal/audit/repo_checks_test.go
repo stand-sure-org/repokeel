@@ -27,8 +27,6 @@ func checksFixture(required string, observed []string) *execx.FakeRunner {
 			}
 			endpoint := call.Args[len(call.Args)-1]
 			switch endpoint {
-			case "orgs/acme-org/rulesets":
-				return execx.Result{Stdout: `[]`}, nil
 			case "repos/acme-org/bridge":
 				return execx.Result{Stdout: `{"name": "bridge", "default_branch": "main"}`}, nil
 			case "repos/acme-org/bridge/rulesets":
