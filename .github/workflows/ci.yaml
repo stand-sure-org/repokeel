@@ -46,9 +46,9 @@ jobs:
             echo "$unformatted"
             exit 1
           fi
-      - name: ShellCheck embedded Bash hooks
+      - name: ShellCheck Bash hooks and scripts
         run: |
-          find internal/hooks/templates -type f -exec grep -l '^#!/usr/bin/env bash' {} + | xargs shellcheck
+          find internal/hooks/templates scripts -type f -exec grep -l '^#!/usr/bin/env bash' {} + | xargs shellcheck
       - name: Syntax-check embedded Python hooks
         run: |
           python3 - <<'PY'

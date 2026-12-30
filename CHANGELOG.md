@@ -26,6 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Agent ledger hooks**: `pre-commit.d/90-ledger-add`, `post-commit.d/10-ledger-finalize` and `post-rewrite.d/10-ledger-rewrite` are now part of the embedded hooks, so they are tested and `hooks install-global` installs them. They do nothing without `~/.claude/scripts/claude-ledger`.
 
+- **`scripts/test-macos.sh <pr-number> [--post]`**: Runs vet and the tests on a maintainer's Mac against a pull request's exact head commit, and can record the result as a `macos-local` commit status. Refuses pull requests from forks.
+
 ### Fixed
 - **Secrets could be committed past a repository's own gitleaks hook**: `pre-commit.d/20-gitleaks` stood aside whenever the repository had a pre-commit hook id starting with `gitleaks`, even one that runs `gitleaks detect` (committed history), `gitleaks protect` without `--staged` (unstaged changes), or only checks that gitleaks is installed. It now always scans the staged changes, and `hooks doctor <path>` flags such hooks.
 - **`hooks doctor <path>` called weak gitleaks setups healthy**: It now also flags a `.gitleaks.toml` that turns off the built-in rules (it asks gitleaks to find a made-up token), a `gitleaks git --staged` hook that is given file names, and a hook that runs gitleaks in Docker, where commits made in a git worktree always pass. It also recognises scan commands after an image tag or a flag with a value.
